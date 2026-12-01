@@ -105,12 +105,12 @@ def compute_fourier_chunks(
     )
 
     fourier_chunk_list = []
-    for chunk_id, chunk in enumerate(chunks):
+    for chunk in chunks:
         fourier_chunk_list.append(
             fourier_transform_one_delta_object(
                 chunk,
                 fourier_config_dict,
-                chunk_id=chunk_id,
+                chunk_id=chunk.metadata["CHUNK_ID"],
             )
         )
 

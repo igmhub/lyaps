@@ -848,6 +848,13 @@ def treat_one_delta_object(
             for delta in chunks_list
             if delta.number_unmasked_pixels >= minimal_chunks_size
         ]
+
+    # As picca: chunks dropped for too many masked pixels keep their number,
+    # so CHUNK_ID is set before that cut (picca's z split drops short parts
+    # before numbering).
+    for chunk_id, delta in enumerate(chunks_list):
+        delta.metadata["CHUNK_ID"] = chunk_id
+
     if maximal_masked_size_pixels is not None:
         if not fill_masked_pixels_flag:
             raise ValueError(
