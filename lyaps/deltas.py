@@ -54,26 +54,13 @@ class Delta:
     def from_fitsio(
         cls,
         data_unit,
+        columns=None,
     ):
-        data_table = data_unit.read()
+        """Read one HDU; columns=None reads all the columns."""
+        data_table = data_unit.read(columns=columns)
         metadata = data_unit.read_header()
         metadata["FILENAME"] = data_unit.get_filename().split("/")[-1]
-        array_to_load = {}
-        delta = None
-        for _, data in enumerate(data_table.dtype.names):
-            if data.lower() in ["delta", "delta_blind"]:
-                delta = data_table[data]
-            elif data.lower() == "lambda":
-                array_to_load["wavelength"] = data_table[data]
-            elif data.lower() in ["loglam", "log_lambda"]:
-                array_to_load["wavelength"] = 10 ** data_table[data]
-            else:
-                array_to_load[data.lower()] = data_table[data]
-        return cls(
-            delta=delta,
-            metadata=metadata,
-            **array_to_load,
-        )
+        return cls.from_fitsio_data(data_table, metadata)
 
     def return_editable_arrays_dict(
         self,

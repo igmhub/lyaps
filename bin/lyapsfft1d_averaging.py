@@ -60,6 +60,16 @@ def main(cmdargs):
     )
 
     parser.add_argument(
+        "--input-format",
+        type=str,
+        default="pk1d",
+        choices=["pk1d", "fourier"],
+        required=False,
+        help="Individual P1D files: picca Pk1D-*.fits.gz (pk1d) "
+        "or lyaps fourier-delta-*.fits.gz (fourier)",
+    )
+
+    parser.add_argument(
         "--output-file",
         type=str,
         default=None,
@@ -389,6 +399,7 @@ def main(cmdargs):
         number_bootstrap=args.nbootstrap,
         compute_bootstrap_average=args.bootstrap_average,
         number_bootstrap_average=args.nbootstrap_average,
+        input_format=args.input_format,
     )
 
 
