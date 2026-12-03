@@ -10,7 +10,7 @@ import numpy as np
 from lyaps.config import Config
 from lyaps.deltas import treat_one_delta_object
 from lyaps.fourier import fourier_transform_one_delta_object, group_fourier_chunks
-from lyaps.io import read_all_real_space_delta_files, write_all_chunk_file
+from lyaps.io import read_delta_files, write_all_chunk_file
 
 
 def process_all_separated_steps(config_filename):
@@ -37,9 +37,10 @@ def process_all_separated_steps(config_filename):
 
     log.info(f"Reading delta files from {delta_filenames} in {reading_mode} mode.")
 
-    deltas = read_all_real_space_delta_files(
+    deltas = read_delta_files(
         delta_filenames,
         number_process,
+        delta_type="real",
         reading_mode=reading_mode,
     )
 

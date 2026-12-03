@@ -26,7 +26,44 @@ from scipy.stats import binned_statistic
 
 from lyaps.constants import ABSORBER_IGM, SPEED_LIGHT
 from lyaps.fft1d.utils import MEANPK_FITRANGE_SNR, fitfunc_variance_pk1d
+from lyaps.fourier import FourierSpaceDelta
 from lyaps.utils import userprint
+
+# File name prefix of the individual P1D files, per input format.
+_available_input_formats = {
+    "pk1d": "Pk1D",  # picca Pk1D files
+    "fourier": "fourier-delta",  # lyaps fourier-delta files
+}
+
+
+# Columns of a fourier-delta file used by fourier_delta_to_pk1d_table.
+_fourier_columns_for_averaging = [
+    "DELTA",
+    "WAVENUMBER",
+    "POWER_SPECTRUM_NOISE",
+    "DELTA_DIFF",
+    "RESOLUTION_CORRECTION",
+]
+
+
+def fourier_delta_to_pk1d_table(fourier_delta):
+    """Columns of a picca Pk1D chunk, from a lyaps Fourier chunk.
+
+    Pk uses the pipeline noise, as picca's PK (noise estimate "pipeline").
+    """
+    power_spectrum_diff = fourier_delta.power_spectrum_diff
+    if power_spectrum_diff is None:
+        power_spectrum_diff = np.zeros_like(fourier_delta.wavenumber)
+    return Table(
+        {
+            "k": fourier_delta.wavenumber,
+            "Pk_raw": fourier_delta.power_spectrum_raw,
+            "Pk_noise": fourier_delta.power_spectrum_noise,
+            "Pk_diff": power_spectrum_diff,
+            "cor_reso": fourier_delta.resolution_correction,
+            "Pk": fourier_delta.compute_power_spectrum(noise_estimator="pipeline"),
+        }
+    )
 
 
 def read_pk1d(
@@ -71,9 +108,17 @@ def read_pk1d(
         meanz_skymatrices = np.array([x[0] for x in skymask_matrices])
     with fitsio.FITS(filename, "r") as hdus:
         for i, hdu in enumerate(hdus[1:]):
-            data = hdu.read()
             chunk_header = hdu.read_header()
-            chunk_table = Table(data)
+            colnames = hdu.get_colnames()
+            if "WAVENUMBER" in colnames:
+                # lyaps fourier-delta file, DELTA_DIFF is optional
+                columns = [c for c in _fourier_columns_for_averaging if c in colnames]
+                chunk_table = fourier_delta_to_pk1d_table(
+                    FourierSpaceDelta.from_fitsio(hdu, columns=columns)
+                )
+            else:
+                # picca Pk1D file
+                chunk_table = Table(hdu.read())
             for colname in [
                 "k",
                 "Pk",
@@ -1503,6 +1548,7 @@ def run_averaging(
     number_bootstrap=50,
     compute_bootstrap_average=False,
     number_bootstrap_average=1000,
+    input_format="pk1d",
 ):
     """
     Read individual Pk1D data from a set of files and compute P1D statistics.
@@ -1521,14 +1567,28 @@ def run_averaging(
     ncpu: int
     The I/O function read_pk1d() is run parallel
 
+    input_format: string
+    "pk1d" reads picca Pk1D-*.fits.gz files, "fourier" reads lyaps
+    fourier-delta-*.fits.gz files
+
     Other arguments are as defined
     in compute_mean_pk1d() or read_pk1d()
     """
     if os.path.exists(output_file) and not overwrite:
         raise RuntimeError("Output file already exists: " + output_file)
 
+    if input_format not in _available_input_formats:
+        raise ValueError(
+            f"Unknown input format {input_format}, "
+            f"available are {list(_available_input_formats)}"
+        )
     searchstr = "*"
-    files = glob.glob(os.path.join(data_dir, f"Pk1D{searchstr}.fits.gz"))
+    file_prefix = _available_input_formats[input_format]
+    files = glob.glob(os.path.join(data_dir, f"{file_prefix}{searchstr}.fits.gz"))
+    if len(files) == 0:
+        raise FileNotFoundError(
+            f"No {file_prefix}{searchstr}.fits.gz file found in {data_dir}"
+        )
 
     with Pool(ncpu) as pool:
         output_readpk1d = pool.starmap(

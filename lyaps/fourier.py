@@ -54,6 +54,20 @@ class FourierSpaceDelta(Delta):
         )
 
     @classmethod
+    def from_fitsio_data(
+        cls,
+        data_table,
+        metadata,
+    ):
+        """Build one chunk of a fourier-delta file (columns as in create_hdu)."""
+        fourier_delta_object = super(FourierSpaceDelta, cls).from_fitsio_data(
+            data_table, metadata
+        )
+        if "MEANZ" in metadata:
+            fourier_delta_object.mean_redshift = metadata["MEANZ"]
+        return fourier_delta_object
+
+    @classmethod
     def from_real_space_delta(
         cls,
         real_space_delta,
