@@ -262,7 +262,8 @@ def transform(
     pixel_step,
     return_wavenumber=True,
 ):
-    number_pixels = len(delta_array)
+    # Last axis: also transforms each row of a 2D array.
+    number_pixels = np.shape(delta_array)[-1]
     if binning == "linear":
         length_lambda = pixel_step * number_pixels
     elif binning == "log10":
@@ -301,27 +302,28 @@ def compute_noise_power_spectra(
     if random_generator is None:
         random_generator = np.random.default_rng()
     num_pixels = len(wavelength)
-    num_bins_fft = num_pixels // 2 + 1
 
-    # Fourier transform of the last noise realisation (as in picca).
-    fourier_delta_noise = np.zeros(num_bins_fft, dtype=np.complex128)
-    average_power_spectrum_noise = np.zeros(num_bins_fft)
-    pipeline_error = np.zeros(num_pixels)
     mask = inversed_variance > 0
-    pipeline_error[mask] = 1.0 / np.sqrt(inversed_variance[mask])
+    pipeline_error = 1.0 / np.sqrt(inversed_variance[mask])
 
-    for _ in range(number_noise_realization):
-        delta_noise = np.zeros(num_pixels)
-        delta_noise[mask] = random_generator.normal(0.0, pipeline_error[mask])
-        _, fourier_delta_noise = transform(
-            delta_noise,
-            binning,
-            pixel_step,
-            return_wavenumber=False,
-        )
-        average_power_spectrum_noise += (
-            fourier_delta_noise.real**2 + fourier_delta_noise.imag**2
-        )
+    # All realisations at once, one per row: same draws, in the same order,
+    # as one normal() call per realisation.
+    delta_noise = np.zeros((number_noise_realization, num_pixels))
+    delta_noise[:, mask] = random_generator.normal(
+        0.0, np.broadcast_to(pipeline_error, (number_noise_realization, mask.sum()))
+    )
+    _, fourier_delta_noise = transform(
+        delta_noise,
+        binning,
+        pixel_step,
+        return_wavenumber=False,
+    )
+    # Sum over axis 0 adds the rows in order, as the former running sum.
+    average_power_spectrum_noise = np.sum(
+        fourier_delta_noise.real**2 + fourier_delta_noise.imag**2, axis=0
+    )
+    # Fourier transform of the last noise realisation (as in picca).
+    fourier_delta_noise = fourier_delta_noise[-1]
 
     average_power_spectrum_noise /= float(number_noise_realization)
     if white_noise_asumption:
@@ -423,20 +425,19 @@ def compute_resolution_correction_matrix(
             f"{_available_resolution_correction_options}, {correction_option} was given"
         )
 
-    w2_arr = []
-    for kernel in kernels:
-        r = np.append(kernel, np.zeros(number_pixels - kernel.size))
-        _, fourier_kernel = transform(
-            r,
-            binning,
-            pixel_step,
-            return_wavenumber=False,
-        )
-        w2 = fourier_kernel.real**2 + fourier_kernel.imag**2
-        w2 /= w2[0]
-        w2_arr.append(w2)
+    # Kernels zero-padded to the chunk length, one per row.
+    r = np.zeros((kernels.shape[0], number_pixels))
+    r[:, : kernels.shape[1]] = kernels
+    _, fourier_kernel = transform(
+        r,
+        binning,
+        pixel_step,
+        return_wavenumber=False,
+    )
+    w2 = fourier_kernel.real**2 + fourier_kernel.imag**2
+    w2 /= w2[:, :1]
 
-    w_res2 = np.mean(w2_arr, axis=0)
+    w_res2 = np.mean(w2, axis=0)
 
     resolution_correction = w_res2
     if pixelization_correction:
