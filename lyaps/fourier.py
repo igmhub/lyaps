@@ -337,7 +337,7 @@ def compute_noise_power_spectra(
         fourier_delta_noise.real**2 + fourier_delta_noise.imag**2, axis=0
     )
     # Fourier transform of the last noise realisation (as in picca).
-    fourier_delta_noise = fourier_delta_noise[-1]
+    fourier_delta_noise = fourier_delta_noise[-1].copy()
 
     average_power_spectrum_noise /= float(number_noise_realization)
     if white_noise_asumption:
