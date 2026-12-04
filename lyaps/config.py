@@ -83,6 +83,18 @@ accepted_fourier_options = [
 
 mandatory_fourier_options = []
 
+accepted_options = {
+    "general": accepted_general_options,
+    "delta": accepted_delta_options,
+    "fourier": accepted_fourier_options,
+}
+
+mandatory_options = {
+    "general": mandatory_general_options,
+    "delta": mandatory_delta_options,
+    "fourier": mandatory_fourier_options,
+}
+
 
 default_config = {
     "general": {
@@ -187,6 +199,18 @@ def check_value(value, available_values, option_name):
         )
 
 
+def logging_level(general_section, option_name):
+    """Returns the logging level (int) of a level name, e.g. 'debug'."""
+    level_name = general_section.getstr(option_name)
+    level = getattr(logging, str(level_name).upper(), None)
+    if not isinstance(level, int):
+        raise ConfigError(
+            f"Option '{option_name}' should be a logging level name "
+            f"(DEBUG, INFO, WARNING, ERROR, CRITICAL). Found: {level_name}"
+        )
+    return level
+
+
 def validate_options(general_dict, delta_dict, fourier_dict):
     """Checks the option values and their combinations once per run, before
     any file is read (the per-forest checks only fire on forests that pass
@@ -254,8 +278,14 @@ def validate_options(general_dict, delta_dict, fourier_dict):
 
 
 class Config:
+    """Reads and checks a configuration (file path or dict).
 
-    def __init__(self, filename):
+    With setup_run=True (default), it also prepares the run: creates the output
+    folders, writes .config.ini and sets up the 'log' logger. With
+    setup_run=False, it has no side effect; call setup_run() later if needed.
+    """
+
+    def __init__(self, filename, setup_run=True):
 
         self.config = ConfigParser(
             allow_no_value=True,
@@ -292,6 +322,13 @@ class Config:
             self.dict_params("fourier"),
         )
         self.__setup_io()
+        self.__check_logging_options()
+        if setup_run:
+            self.setup_run()
+
+    def setup_run(self):
+        """Creates the output folders, writes .config.ini and sets up the
+        'log' logger."""
         self.__initialize_folders()
         self.__setup_logging()
 
@@ -302,9 +339,9 @@ class Config:
         if section_name not in self.config:
             raise ConfigError(f"Missing section [{section_name}]")
         section = self.config[section_name]
-        check_options(section, eval(f"accepted_{section_name}_options"), section_name)
+        check_options(section, accepted_options[section_name], section_name)
         check_mandatory_options(
-            section, eval(f"mandatory_{section_name}_options"), section_name
+            section, mandatory_options[section_name], section_name
         )
         setattr(self, f"{section_name}_config", section)
 
@@ -374,19 +411,20 @@ class Config:
             self.number_tasks = int(os.environ["SLURM_NTASKS"])
             self.task_index = int(os.environ["SLURM_PROCID"])
 
-    def __setup_logging(self):
-
+    def __check_logging_options(self):
         if "/" in self.config["general"].getstr("log"):
             raise ConfigError(
                 "Variable 'log' in section [general] should not incude folders. "
                 f"Found: {self.config['general'].getstr('log')}"
             )
-
-        logging_level_file = self.config["general"].getstr("logging level file").upper()
-
-        logging_level_console = (
-            self.config["general"].getstr("logging level console").upper()
+        self.logging_level_file = logging_level(
+            self.config["general"], "logging level file"
         )
+        self.logging_level_console = logging_level(
+            self.config["general"], "logging level console"
+        )
+
+    def __setup_logging(self):
 
         logging_file_name = os.path.join(
             self.out_dir,
@@ -408,7 +446,7 @@ class Config:
             logging_file_name,
             mode="a",
         )
-        filehandler.setLevel(eval(f"logging.{logging_level_file}"))
+        filehandler.setLevel(self.logging_level_file)
         fileformatter = logging.Formatter(
             "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
         )
@@ -417,7 +455,7 @@ class Config:
         log.addHandler(filehandler)
 
         consolehandler = logging.StreamHandler()
-        consolehandler.setLevel(eval(f"logging.{logging_level_console}"))
+        consolehandler.setLevel(self.logging_level_console)
         consoleformatter = logging.Formatter(
             "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
         )
@@ -437,9 +475,8 @@ class Config:
             self.config.write(config_file)
 
     def dict_params(self, section_name):
-        accepted_options = eval(f"accepted_{section_name}_options")
         dict_param = {}
-        for key in accepted_options:
+        for key in accepted_options[section_name]:
             param = self.config[section_name].getparam(key)
             dict_param[key] = param
         return dict_param
