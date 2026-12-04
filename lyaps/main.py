@@ -256,7 +256,11 @@ def compute_fourier_chunks_one_file(
         # As picca: the global generator starts from the seed in each file.
         np.random.seed(fourier_config_dict["random seed"])
 
-    deltas = read_delta_file(filename, delta_type="real")
+    deltas = read_delta_file(
+        filename,
+        delta_type="real",
+        delta_format=general_config_dict["delta format"],
+    )
 
     chunk_list = []
     for delta_object in deltas:
