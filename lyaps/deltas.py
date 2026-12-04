@@ -706,7 +706,6 @@ def treat_one_delta_object(
 ):
 
     absorber_igm = general_config_dict["absorber igm"]
-    grouping_method = general_config_dict["grouping output method"]
 
     minimum_snr = delta_config_dict["minimum snr"]
     maximal_mean_resolution = delta_config_dict["maximal mean resolution"]
@@ -753,24 +752,7 @@ def treat_one_delta_object(
     if delta_object.wavelength.size == 0:
         return []
 
-    if split_forest_flag and zeropad_forest_flag:
-        raise ValueError(
-            "Cannot split and zeropad the forest at the same time. "
-            "Please choose one of the two options."
-        )
-
-    if grouping_method == "redshift":
-        redshift_grouping_possible = False
-        if zeropad_forest_flag:
-            redshift_grouping_possible = True
-        if split_forest_flag and split_forest_redshift_flag:
-            redshift_grouping_possible = True
-        if not (redshift_grouping_possible):
-            raise ValueError(
-                "The grouping method option redshift is not available "
-                "if the forest are not zeropadded or not split by redshift"
-            )
-
+    # Option combinations are checked once per run in config.validate_options.
     if split_forest_flag:
         if split_forest_redshift_flag:
             # Integer steps: max is kept when it falls on the grid (np.arange
@@ -843,14 +825,6 @@ def treat_one_delta_object(
         delta.metadata["CHUNK_ID"] = chunk_id
 
     if maximal_masked_size_pixels is not None:
-        if not fill_masked_pixels_flag:
-            raise ValueError(
-                "If 'maximal masked pixels' is set, 'fill masked pixels' must be True."
-            )
-        elif zeropad_forest_flag:
-            raise ValueError(
-                "If 'zeropad forest' is True, 'maximal masked pixels' must not be set."
-            )
         # Masked pixels per chunk: pixels added by filling.
         chunks_list = [
             delta
