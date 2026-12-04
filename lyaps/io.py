@@ -1,6 +1,7 @@
 import itertools
 import multiprocessing as mp
 import os
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 
@@ -117,6 +118,18 @@ def _delta_from_hdu_data(hdu_data, delta_class):
     return delta_class.from_fitsio_data(*hdu_data)
 
 
+def _delta_from_shared_hdu(hdu_and_lock, delta_class, columns=None):
+    """Builds the object of one HDU of a file shared by several threads."""
+    data_unit, lock = hdu_and_lock
+    with lock:
+        # fitsio moves to the HDU, then reads it: another thread must not move
+        # the file in between.
+        data_table = data_unit.read(columns=columns)
+        metadata = data_unit.read_header()
+        metadata["FILENAME"] = data_unit.get_filename().split("/")[-1]
+    return delta_class.from_fitsio_data(data_table, metadata)
+
+
 def read_delta_files(
     filenames,
     number_process,
@@ -176,9 +189,19 @@ def read_delta_files(
         try:
             for filename in filenames:
                 fits_files.append(fitsio.FITS(filename))
-            hdus = [hdu for fits_file in fits_files for hdu in fits_file[1:]]
+            # One lock per file: the threads share its handle.
+            locks = [threading.Lock() for _ in fits_files]
+            hdus = [
+                (hdu, lock)
+                for fits_file, lock in zip(fits_files, locks)
+                for hdu in fits_file[1:]
+            ]
             return _map(
-                partial(delta_class.from_fitsio, columns=columns),
+                partial(
+                    _delta_from_shared_hdu,
+                    delta_class=delta_class,
+                    columns=columns,
+                ),
                 hdus,
                 number_process,
                 executor="thread",
