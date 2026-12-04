@@ -398,15 +398,15 @@ def compute_resolution_correction_mean(
     wavenumber,
     pixel_step,
     mean_resolution,
-    pixelization_correction=False,
 ):
+    # As picca's Gaussian method: the pixel window is always applied
+    # ('pixelization correction' only acts on the matrix method).
     num_bins_fourier = len(wavenumber)
     resolution_correction = np.ones(num_bins_fourier)
     resolution_correction *= np.exp(-((wavenumber * mean_resolution) ** 2))
 
-    if pixelization_correction:
-        pixelization_factor = np.sinc(wavenumber * pixel_step / (2 * np.pi)) ** 2
-        resolution_correction *= pixelization_factor
+    pixelization_factor = np.sinc(wavenumber * pixel_step / (2 * np.pi)) ** 2
+    resolution_correction *= pixelization_factor
     return resolution_correction
 
 
@@ -493,7 +493,6 @@ def compute_resolution_correction(
                 wavenumber,
                 pixel_size,
                 mean_resolution,
-                pixelization_correction=pixelization_correction,
             )
     elif correction_method == "matrix":
         if resolution_matrix is None:
