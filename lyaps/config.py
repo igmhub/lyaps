@@ -23,6 +23,7 @@ accepted_general_options = [
     "overwrite",
     "string search",
     "reading mode",
+    "processing mode",
     "delta format",
     "absorber igm",
     "log",
@@ -88,6 +89,7 @@ default_config = {
         "string search": "delta*.fits*",
         "absorber igm": "LYA",
         "reading mode": "file",
+        "processing mode": "file",
         "delta format": "BinTableHDU",
         "log": "run.log",
         "logging level console": "DEBUG",
@@ -333,7 +335,12 @@ class Config:
 
     def __initialize_folders(self):
 
-        if not os.path.exists(f"{self.out_dir}/.config.ini"):
+        if self.task_index != 0:
+            # Several tasks share the output folder: only task 0 checks and
+            # writes the configuration.
+            os.makedirs(os.path.join(self.out_dir, "FourierDelta"), exist_ok=True)
+            os.makedirs(os.path.join(self.out_dir, "Log"), exist_ok=True)
+        elif not os.path.exists(f"{self.out_dir}/.config.ini"):
             os.makedirs(self.out_dir, exist_ok=True)
             os.makedirs(os.path.join(self.out_dir, "FourierDelta"), exist_ok=True)
             os.makedirs(os.path.join(self.out_dir, "Log"), exist_ok=True)
@@ -355,6 +362,17 @@ class Config:
         self.in_dir = self.config["general"].getstr("in dir")
         self.out_dir = self.config["general"].getstr("out dir")
         self.overwrite = self.config["general"].getboolean("overwrite")
+        self.number_tasks = 1
+        self.task_index = 0
+        if self.config["general"].getstr("processing mode") == "slurm":
+            # One run per Slurm task (srun): the task numbers come from Slurm.
+            if "SLURM_NTASKS" not in os.environ or "SLURM_PROCID" not in os.environ:
+                raise ConfigError(
+                    "The processing mode slurm needs SLURM_NTASKS and SLURM_PROCID: "
+                    "launch lyaps with srun."
+                )
+            self.number_tasks = int(os.environ["SLURM_NTASKS"])
+            self.task_index = int(os.environ["SLURM_PROCID"])
 
     def __setup_logging(self):
 
@@ -375,6 +393,10 @@ class Config:
             "Log",
             self.config["general"].getstr("log"),
         )
+        if self.number_tasks > 1:
+            # One log per task.
+            root, extension = os.path.splitext(logging_file_name)
+            logging_file_name = f"{root}-task{self.task_index}{extension}"
 
         log = logging.getLogger("log")
         log.setLevel(logging.DEBUG)
