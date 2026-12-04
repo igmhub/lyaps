@@ -2,6 +2,14 @@ import logging
 import os
 from configparser import ConfigParser
 
+from lyaps.deltas import _available_weight_definition
+from lyaps.fourier import (
+    _available_grouping_methods,
+    _available_noise_random_generators,
+    _available_resolution_correction,
+    _available_resolution_correction_options,
+)
+
 
 class ConfigError(Exception):
     """
@@ -16,6 +24,7 @@ accepted_general_options = [
     "string search",
     "reading mode",
     "processing mode",
+    "delta format",
     "absorber igm",
     "log",
     "logging level console",
@@ -81,6 +90,7 @@ default_config = {
         "absorber igm": "LYA",
         "reading mode": "file",
         "processing mode": "file",
+        "delta format": "BinTableHDU",
         "log": "run.log",
         "logging level console": "DEBUG",
         "logging level file": "DEBUG",
@@ -169,6 +179,80 @@ def parse_param(input):
                     return str(input)
 
 
+def check_value(value, available_values, option_name):
+    if value not in available_values:
+        raise ConfigError(
+            f"Option '{option_name}' should be one of {sorted(available_values)}. "
+            f"Found: {value}"
+        )
+
+
+def validate_options(general_dict, delta_dict, fourier_dict):
+    """Checks the option values and their combinations once per run, before
+    any file is read (the per-forest checks only fire on forests that pass
+    the cuts)."""
+    check_value(
+        general_dict["grouping output method"],
+        _available_grouping_methods,
+        "grouping output method",
+    )
+    check_value(
+        delta_dict["wavelength weight definition"],
+        _available_weight_definition,
+        "wavelength weight definition",
+    )
+    check_value(
+        fourier_dict["resolution correction method"],
+        _available_resolution_correction,
+        "resolution correction method",
+    )
+    check_value(
+        fourier_dict["resolution correction option"],
+        _available_resolution_correction_options,
+        "resolution correction option",
+    )
+    check_value(
+        fourier_dict["noise random generator"],
+        _available_noise_random_generators,
+        "noise random generator",
+    )
+
+    number_noise_realization = fourier_dict["number noise realization"]
+    if not isinstance(number_noise_realization, int) or number_noise_realization < 1:
+        raise ConfigError(
+            "Option 'number noise realization' should be an integer >= 1. "
+            f"Found: {number_noise_realization}"
+        )
+
+    split_forest = delta_dict["split forest"]
+    zero_padding = delta_dict["zero padding"]
+    if split_forest and zero_padding:
+        raise ConfigError(
+            "Options 'split forest' and 'zero padding' cannot both be True."
+        )
+    if split_forest and not delta_dict["split in redshift"]:
+        if delta_dict["number parts"] is None:
+            raise ConfigError(
+                "Option 'number parts' is needed when 'split forest' is True "
+                "and 'split in redshift' is False."
+            )
+    if general_dict["grouping output method"] == "redshift":
+        if not (zero_padding or (split_forest and delta_dict["split in redshift"])):
+            raise ConfigError(
+                "Option 'grouping output method' redshift needs 'zero padding' "
+                "True, or 'split forest' and 'split in redshift' True."
+            )
+    if delta_dict["maximal masked pixels"] is not None:
+        if not delta_dict["fill masked pixels"]:
+            raise ConfigError(
+                "Option 'maximal masked pixels' needs 'fill masked pixels' True."
+            )
+        if zero_padding:
+            raise ConfigError(
+                "Option 'maximal masked pixels' cannot be set with 'zero padding' True."
+            )
+
+
 class Config:
 
     def __init__(self, filename):
@@ -202,6 +286,11 @@ class Config:
         self.__format_section("general")
         self.__format_section("delta")
         self.__format_section("fourier")
+        validate_options(
+            self.dict_params("general"),
+            self.dict_params("delta"),
+            self.dict_params("fourier"),
+        )
         self.__setup_io()
         self.__initialize_folders()
         self.__setup_logging()
