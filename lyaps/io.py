@@ -5,11 +5,13 @@ from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 
 import fitsio
+import numpy as np
 
 from lyaps.deltas import RealSpaceDelta
 from lyaps.fourier import FourierSpaceDelta
 
 _available_reading_mode = ["file", "hdu", "hdu_thread"]
+_available_delta_format = ["BinTableHDU", "ImageHDU"]
 
 _delta_classes = {
     "real": RealSpaceDelta,
@@ -37,10 +39,66 @@ def _map(function, items, number_process, executor="process"):
         return pool.map(function, items)
 
 
-def read_delta_file(filename, delta_type="real", columns=None):
-    """Reads the delta objects of a file, one per HDU."""
+def read_image_data(fits_file, columns=None):
+    """Reads the (data, header) pairs of a picca ImageHDU delta file, one per forest.
+
+    The file holds a common wavelength grid (LAMBDA), one METADATA row per forest
+    and DELTA (or DELTA_BLIND), WEIGHT and CONT images, NaN outside each forest.
+    Each forest becomes a table with the BinTableHDU columns (LAMBDA, DELTA,
+    WEIGHT, CONT) on its pixels, and a header made of its METADATA row, BLINDING
+    and the wavelength solution, so that from_fitsio_data reads it.
+    columns: images to read among WEIGHT and CONT, None for all;
+    LAMBDA and the delta image are always read.
+    """
+    lambda_header = fits_file["LAMBDA"].read_header()
+    blinding = fits_file["METADATA"].read_header().get("BLINDING", "none")
+    delta_name = "DELTA" if blinding == "none" else "DELTA_BLIND"
+
+    images = {delta_name: fits_file[delta_name].read()}
+    for name in ["WEIGHT", "CONT"]:
+        if name in fits_file and (columns is None or name in columns):
+            images[name] = fits_file[name].read()
+    wavelength = fits_file["LAMBDA"].read()
+    metadata_table = fits_file["METADATA"].read()
+
+    file_metadata = {"BLINDING": blinding}
+    for key in ["WAVE_SOLUTION", "DELTA_LAMBDA", "DELTA_LOG_LAMBDA"]:
+        if key in lambda_header:
+            file_metadata[key] = lambda_header[key]
+    file_metadata["FILENAME"] = fits_file["LAMBDA"].get_filename().split("/")[-1]
+
+    dtype = [("LAMBDA", wavelength.dtype)] + [
+        (name, image.dtype) for name, image in images.items()
+    ]
+    image_data = []
+    for index, row in enumerate(metadata_table):
+        # Pixels of the forest: the images are NaN elsewhere.
+        pixels = np.isfinite(images[delta_name][index])
+        data_table = np.empty(np.count_nonzero(pixels), dtype=dtype)
+        data_table["LAMBDA"] = wavelength[pixels]
+        for name, image in images.items():
+            data_table[name] = image[index][pixels]
+        metadata = fitsio.FITSHDR(
+            {name: row[name].item() for name in metadata_table.dtype.names}
+        )
+        for key, value in file_metadata.items():
+            metadata[key] = value
+        image_data.append((data_table, metadata))
+    return image_data
+
+
+def read_delta_file(
+    filename, delta_type="real", columns=None, delta_format="BinTableHDU"
+):
+    """Reads the delta objects of a file: one per HDU (BinTableHDU), or one per
+    forest of a picca ImageHDU file."""
     delta_class = _get_delta_class(delta_type)
     with fitsio.FITS(filename) as f:
+        if delta_format == "ImageHDU":
+            return [
+                delta_class.from_fitsio_data(*data)
+                for data in read_image_data(f, columns=columns)
+            ]
         return [delta_class.from_fitsio(hdu, columns=columns) for hdu in f[1:]]
 
 
@@ -65,6 +123,7 @@ def read_delta_files(
     delta_type="real",
     reading_mode="file",
     columns=None,
+    delta_format="BinTableHDU",
 ):
     """Reads the delta objects of several files.
 
@@ -74,11 +133,29 @@ def read_delta_files(
         hdu: processes read the raw HDU data, a second pool builds the objects.
         hdu_thread: threads build the objects from the HDUs of all the files.
     columns: columns to read, None for all.
+    delta_format: "BinTableHDU" (one HDU per forest) or "ImageHDU" (picca's
+        default save format: one image per quantity, one row per forest;
+        file reading mode only).
     """
     delta_class = _get_delta_class(delta_type)
+    if delta_format not in _available_delta_format:
+        raise ValueError(
+            f"Unsupported delta format: {delta_format}. "
+            f"Supported formats are {_available_delta_format}."
+        )
+    if delta_format == "ImageHDU" and reading_mode != "file":
+        raise ValueError(
+            f"Reading mode {reading_mode} is not available for the ImageHDU "
+            "format (no HDU per forest): use file."
+        )
     if reading_mode == "file":
         delta_lists = _map(
-            partial(read_delta_file, delta_type=delta_type, columns=columns),
+            partial(
+                read_delta_file,
+                delta_type=delta_type,
+                columns=columns,
+                delta_format=delta_format,
+            ),
             filenames,
             number_process,
         )

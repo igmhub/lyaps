@@ -20,6 +20,7 @@ def process_all_separated_steps(config_filename):
         os.path.join(config.in_dir, config.general_config.getstr("string search"))
     )
     reading_mode = config.general_config.getstr("reading mode")
+    delta_format = config.general_config.getstr("delta format")
     number_process = config.general_config.getint("num processors")
     grouping_method = config.general_config.getstr("grouping output method")
     overwrite = config.overwrite
@@ -35,13 +36,17 @@ def process_all_separated_steps(config_filename):
         fourier_config_dict=fourier_config_dict,
     )
 
-    log.info(f"Reading delta files from {delta_filenames} in {reading_mode} mode.")
+    log.info(
+        f"Reading {delta_format} delta files from {delta_filenames} "
+        f"in {reading_mode} mode."
+    )
 
     deltas = read_delta_files(
         delta_filenames,
         number_process,
         delta_type="real",
         reading_mode=reading_mode,
+        delta_format=delta_format,
     )
 
     log.info(f"Read {len(deltas)} delta objects.")
