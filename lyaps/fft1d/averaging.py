@@ -474,7 +474,6 @@ def compute_mean_pk1d(
                     p1d_table,
                     k_index,
                     snrfit_table,
-                    number_worker,
                 )
 
             p1d_groups.append(
@@ -1191,7 +1190,6 @@ def compute_p1d_groups(
     p1d_table,
     k_index,
     snrfit_table,
-    number_worker,
 ):
     """Compute the P1D groups before covariance matrix calculation.
     Put all the P1D in the same k grid.
@@ -1219,9 +1217,6 @@ def compute_p1d_groups(
     snrfit_table: numpy ndarray,
     Table containing SNR fit infos
 
-    number_worker: int
-    Number of workers for the parallelization
-
     Return
     ------
     p1d_weights  (array-like):
@@ -1234,90 +1229,48 @@ def compute_p1d_groups(
     select_z = (p1d_table["forest_z"] < zbin_edges[izbin + 1]) & (
         p1d_table["forest_z"] > zbin_edges[izbin]
     )
-    p1d_sub_table = Table(
-        [
-            p1d_table["sub_forest_id"][select_z],
-            k_index[select_z],
-            p1d_table["Pk"][select_z],
-        ],
-        names=("sub_forest_id", "k_index", "pk"),
-    )
+    # Remove modes that are not associated with any wavenumber bin.
+    k_index_z = k_index[select_z]
+    in_bins = k_index_z >= 0
+    k_index_z = k_index_z[in_bins]
+    pk = np.asarray(p1d_table["Pk"])[select_z][in_bins]
     if weight_method == "fit_snr":
         index_slice = mean_p1d_table_regular_slice(izbin, nbins_k)
         snrfit_z = snrfit_table[index_slice[0] : index_slice[1], :]
-        p1d_sub_table["weight"] = inverse_variance_snr(
-            p1d_table["forest_snr"][select_z],
-            snrfit_z[k_index[select_z], 2],
-            snrfit_z[k_index[select_z], 3],
+        weights = inverse_variance_snr(
+            np.asarray(p1d_table["forest_snr"])[select_z][in_bins],
+            snrfit_z[k_index_z, 2],
+            snrfit_z[k_index_z, 3],
         )
     else:
-        p1d_sub_table["weight"] = 1
+        weights = np.ones(len(pk))
 
-    # Remove bins that are not associated with any wavenumber bin.
-    p1d_sub_table = p1d_sub_table[p1d_sub_table["k_index"] >= 0]
-
-    grouped_table = p1d_sub_table.group_by("sub_forest_id")
-    p1d_los_table = [
-        group[["k_index", "pk", "weight"]] for group in grouped_table.groups
-    ]
-
-    del grouped_table
-
-    func = partial(
-        compute_groups_for_one_forest,
-        nbins_k,
+    # One group per sub-forest, in sorted sub_forest_id order (as astropy group_by)
+    _, group_index = np.unique(
+        np.asarray(p1d_table["sub_forest_id"])[select_z][in_bins],
+        return_inverse=True,
     )
-    if number_worker == 1:
-        output_group = np.array([func(p1d_los) for p1d_los in p1d_los_table])
-    else:
-        with Pool(number_worker) as pool:
-            output_group = np.array(pool.map(func, p1d_los_table))
+    group_index = group_index.ravel()
+    number_groups = group_index.max() + 1 if len(group_index) > 0 else 0
 
-    del p1d_los_table
-
-    p1d_weights, p1d_groups = (
-        output_group[:, 0, :],
-        output_group[:, 1, :],
+    # Weighted mean of the finite P1D values of each (sub-forest, k bin),
+    # NaN weights left out (as np.nansum). Empty bins: zero weight and value.
+    finite = np.isfinite(pk)
+    weights = np.where(np.isnan(weights), 0.0, weights)
+    bin_index = (group_index * nbins_k + k_index_z)[finite]
+    size = number_groups * nbins_k
+    count = np.bincount(bin_index, minlength=size)
+    p1d_weights = np.bincount(bin_index, weights=weights[finite], minlength=size)
+    weighted_sum = np.bincount(
+        bin_index, weights=(weights * pk)[finite], minlength=size
     )
-    return p1d_weights, p1d_groups
+    with np.errstate(divide="ignore", invalid="ignore"):
+        p1d_groups = np.where(count > 0, weighted_sum / p1d_weights, 0.0)
 
-
-def compute_groups_for_one_forest(nbins_k, p1d_los):
-    """Compute the P1D groups for one subforest.
-    Since all the P1D have the same weight for sub-forest and k bin,
-    the weigths are equal, but we keep the general shape of the group computation.
-
-    Arguments
-    ---------
-    nbins_k (int):
-    Number of k bins.
-
-    p1d_los (array-like):
-    Table containing all p1d pixels unordered for one subforest
-
-    Return
-    ------
-    p1d_weights_id  (array-like):
-    Weights associated with p1d pixels for one subforest, used in the calculation of covariance.
-
-    p1d_groups_id (array-like):
-    Individual p1d pixels grouped in the same wavenumber binning for one subforest
-    """
-    p1d_groups_weights_id = np.zeros(nbins_k)
-    p1d_groups_id = np.zeros(nbins_k)
-
-    mask_finite = np.isfinite(p1d_los["pk"])
-    for ikbin in range(nbins_k):
-        mask_ikbin = mask_finite & (p1d_los["k_index"] == ikbin)
-        number_in_bins = len(mask_ikbin[mask_ikbin])
-        if number_in_bins != 0:
-            weights = p1d_los["weight"][mask_ikbin]
-            pk = p1d_los["pk"][mask_ikbin]
-            p1d_groups_weights_id[ikbin] = np.nansum(weights)
-            p1d_groups_id[ikbin] = np.nansum(weights * pk) / (
-                p1d_groups_weights_id[ikbin]
-            )
-    return p1d_groups_weights_id, p1d_groups_id
+    return (
+        p1d_weights.reshape(number_groups, nbins_k),
+        p1d_groups.reshape(number_groups, nbins_k),
+    )
 
 
 def compute_cov(
