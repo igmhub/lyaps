@@ -29,13 +29,6 @@ from lyaps.fft1d.utils import MEANPK_FITRANGE_SNR, fitfunc_variance_pk1d
 from lyaps.fourier import FourierSpaceDelta
 from lyaps.utils import userprint
 
-# File name prefix of the individual P1D files, per input format.
-_available_input_formats = {
-    "pk1d": "Pk1D",  # picca Pk1D files
-    "fourier": "fourier-delta",  # lyaps fourier-delta files
-}
-
-
 # Columns of a fourier-delta file used by fourier_delta_to_pk1d_table.
 _fourier_columns_for_averaging = [
     "DELTA",
@@ -110,36 +103,11 @@ def read_pk1d(
         for i, hdu in enumerate(hdus[1:]):
             chunk_header = hdu.read_header()
             colnames = hdu.get_colnames()
-            if "WAVENUMBER" in colnames:
-                # lyaps fourier-delta file, DELTA_DIFF is optional
-                columns = [c for c in _fourier_columns_for_averaging if c in colnames]
-                chunk_table = fourier_delta_to_pk1d_table(
-                    FourierSpaceDelta.from_fitsio(hdu, columns=columns)
-                )
-            else:
-                # picca Pk1D file
-                chunk_table = Table(hdu.read())
-            for colname in [
-                "k",
-                "Pk",
-                "Pk_raw",
-                "Pk_noise",
-                "Pk_diff",
-                "cor_reso",
-                "Pk_noise_miss",
-                "Delta_k",
-                "Delta_noise_k",
-                "Delta_diff_k",
-            ]:
-                try:
-                    chunk_table.rename_column(colname.upper(), colname)
-                except KeyError:
-                    pass
-
-            if np.nansum(chunk_table["Pk"]) == 0:
-                chunk_table["Pk"] = (
-                    chunk_table["Pk_raw"] - chunk_table["Pk_noise"]
-                ) / chunk_table["cor_reso"]
+            # DELTA_DIFF is optional
+            columns = [c for c in _fourier_columns_for_averaging if c in colnames]
+            chunk_table = fourier_delta_to_pk1d_table(
+                FourierSpaceDelta.from_fitsio(hdu, columns=columns)
+            )
 
             if skymask_matrices is not None:
                 chunk_table["Pk_raw_skycorr"] = chunk_table["Pk_raw"]
@@ -212,10 +180,6 @@ def read_pk1d(
     p1d_table["Pk_noraw"] = p1d_table["Pk_noise"] / p1d_table["cor_reso"]
     if skymask_matrices is not None:
         p1d_table["Delta2_skycorr"] = p1d_table["k"] * p1d_table["Pk_skycorr"] / np.pi
-    try:
-        p1d_table["Pk_noraw_miss"] = p1d_table["Pk_noise_miss"] / p1d_table["cor_reso"]
-    except KeyError:
-        pass
 
     z_array = np.array(z_array)
 
@@ -1548,15 +1512,14 @@ def run_averaging(
     number_bootstrap=50,
     compute_bootstrap_average=False,
     number_bootstrap_average=1000,
-    input_format="pk1d",
 ):
     """
-    Read individual Pk1D data from a set of files and compute P1D statistics.
+    Read individual P1Ds from a set of fourier-delta files and compute P1D statistics.
 
     Arguments
     ---------
     data_dir: string
-    Directory where individual P1D FITS files are located
+    Directory where the fourier-delta-*.fits.gz files are located
 
     output_file: string
     Output file name
@@ -1567,28 +1530,15 @@ def run_averaging(
     ncpu: int
     The I/O function read_pk1d() is run parallel
 
-    input_format: string
-    "pk1d" reads picca Pk1D-*.fits.gz files, "fourier" reads lyaps
-    fourier-delta-*.fits.gz files
-
     Other arguments are as defined
     in compute_mean_pk1d() or read_pk1d()
     """
     if os.path.exists(output_file) and not overwrite:
         raise RuntimeError("Output file already exists: " + output_file)
 
-    if input_format not in _available_input_formats:
-        raise ValueError(
-            f"Unknown input format {input_format}, "
-            f"available are {list(_available_input_formats)}"
-        )
-    searchstr = "*"
-    file_prefix = _available_input_formats[input_format]
-    files = glob.glob(os.path.join(data_dir, f"{file_prefix}{searchstr}.fits.gz"))
+    files = glob.glob(os.path.join(data_dir, "fourier-delta*.fits.gz"))
     if len(files) == 0:
-        raise FileNotFoundError(
-            f"No {file_prefix}{searchstr}.fits.gz file found in {data_dir}"
-        )
+        raise FileNotFoundError(f"No fourier-delta*.fits.gz file found in {data_dir}")
 
     with Pool(ncpu) as pool:
         output_readpk1d = pool.starmap(
@@ -1633,248 +1583,6 @@ def run_averaging(
         metadata_table,
         metadata_header,
         cov_table,
-    )
-
-
-def check_mean_pk1d_compatibility(
-    mean_p1d_tables,
-    metadata_tables,
-    metadata_headers,
-    cov_tables,
-):
-    """
-    Check the compatibility between different average p1d
-
-    Arguments
-    ---------
-    mean_p1d_tables: array-like
-    List of p1d tables to average
-
-    metadata_tables: array-like
-    List of metadata table of each mean p1d
-
-    metadata_headers: array-like
-    List of metadata header of each mean p1d
-
-    mean_p1d_tables: array-like
-    List of covariance tables to average
-    """
-
-    if len(mean_p1d_tables) <= 1:
-        raise ValueError(
-            """Not enough mean p1d data to coadd (0 or 1),"""
-            """ Please check the input data"""
-        )
-    if (len(mean_p1d_tables) != len(metadata_tables)) | (
-        len(mean_p1d_tables) != len(metadata_headers)
-    ):
-        raise ValueError(
-            """The number of mean p1d data to coadd is different,"""
-            """ Please check the input data"""
-        )
-    if (len(mean_p1d_tables) != len(cov_tables)) & (len(cov_tables) != 0):
-        raise ValueError(
-            """The input mean p1d data does not all contains covariance,"""
-            """ Please check the input data"""
-        )
-
-    z_min = metadata_tables[-1]["z_min"]
-    z_max = metadata_tables[-1]["z_max"]
-    k_min = metadata_tables[-1]["k_min"]
-    k_max = metadata_tables[-1]["k_max"]
-    k_bin_size = len(mean_p1d_tables[-1]["meank"])
-    for i, metadata in enumerate(metadata_tables[:-1]):
-        test = np.all(metadata["z_min"] == z_min)
-        test &= np.all(metadata["z_max"] == z_max)
-        test &= np.all(metadata["k_min"] == k_min)
-        test &= np.all(metadata["k_max"] == k_max)
-        test &= len(mean_p1d_tables[i]["meank"]) == k_bin_size
-
-        if not test:
-            raise ValueError(
-                """The input mean p1d data does not have the same k and z binning,"""
-                """ Please check the input data"""
-            )
-
-    velunits = metadata_headers[-1]["VELUNITS"]
-    for _, header in enumerate(metadata_headers[:-1]):
-        if header["VELUNITS"] != velunits:
-            raise ValueError(
-                """The input mean p1d data are not expressed in the same units,"""
-                """ Please check the input data"""
-            )
-
-    mean_p1d_table_colnames = mean_p1d_tables[-1].colnames
-    for i, table in enumerate(mean_p1d_tables[:-1]):
-        if not np.all(table.colnames == mean_p1d_table_colnames):
-            raise ValueError(
-                """The mean p1d tables does not have the same column names,"""
-                """ Please check the input data"""
-            )
-    cov_table_colnames = cov_tables[-1].colnames
-    for i, table in enumerate(cov_tables[:-1]):
-        if not np.all(table.colnames == cov_table_colnames):
-            raise ValueError(
-                """The covariance tables does not have the same column names,"""
-                """ Please check the input data"""
-            )
-
-
-def average_mean_pk1d_files(
-    mean_p1d_names,
-    output_path,
-    weighted_mean=False,
-):
-    """
-    Compute and write the average of mean p1d
-
-    Arguments
-    ---------
-    mean_p1d_names: array-like
-    List of the name of p1d means to average
-
-    output_path: str
-    Output path where to write
-
-    weighted_mean: bool
-    If True, compute the weighted average using the errors as weights.
-    """
-
-    mean_p1d_tables, metadata_tables, metadata_headers, cov_tables = (
-        [],
-        [],
-        [],
-        [],
-    )
-
-    for mean_p1d_name in mean_p1d_names:
-        hdus = fitsio.FITS(mean_p1d_name)
-        metadata_tables.append(Table(hdus[2].read()))
-        metadata_headers.append(hdus[2].read_header())
-        mean_p1d_tables.append(Table(hdus[1].read()))
-        if len(hdus) > 3:
-            cov_tables.append(Table(hdus[3].read()))
-
-    check_mean_pk1d_compatibility(
-        mean_p1d_tables, metadata_tables, metadata_headers, cov_tables
-    )
-
-    combination_metadata_header = {
-        "VELUNITS": metadata_headers[0]["VELUNITS"],
-        "NQSO": np.sum([header["NQSO"] for header in metadata_headers]),
-    }
-
-    combination_metadata_table = metadata_tables[0][
-        ["z_min", "z_max", "k_min", "k_max"]
-    ]
-    combination_metadata_table["N_chunks"] = np.sum(
-        np.array([metadata["N_chunks"] for metadata in metadata_tables]), axis=0
-    )
-
-    combination_mean_p1d_table = mean_p1d_tables[0][["zbin", "index_zbin"]]
-    combination_mean_p1d_table["N"] = np.sum(
-        np.array([mean_p1d_table["N"] for mean_p1d_table in mean_p1d_tables]), axis=0
-    )
-    for colname in mean_p1d_tables[0].colnames:
-        all_mean_p1d_colname = np.array(
-            [mean_p1d[colname] for mean_p1d in mean_p1d_tables]
-        )
-        masked_all_mean_p1d_colname = np.ma.masked_array(
-            all_mean_p1d_colname, np.isnan(all_mean_p1d_colname)
-        )
-        if ("mean" in colname) | ("median" in colname):
-            if weighted_mean:
-                weight_colname = (
-                    colname.replace("mean", "error")
-                    if "mean" in colname
-                    else colname.replace("median", "error")
-                )
-                weights = (
-                    1
-                    / (
-                        np.array(
-                            [mean_p1d[weight_colname] for mean_p1d in mean_p1d_tables]
-                        )
-                    )
-                    ** 2
-                )
-                new_mean_p1d_colname = np.ma.average(
-                    masked_all_mean_p1d_colname, axis=0, weights=weights
-                ).filled(np.nan)
-            else:
-                new_mean_p1d_colname = np.ma.average(
-                    masked_all_mean_p1d_colname, axis=0
-                ).filled(np.nan)
-        elif "error" in colname:
-            new_mean_p1d_colname = np.ma.average(
-                masked_all_mean_p1d_colname, axis=0
-            ).filled(np.nan) / np.sqrt(len(mean_p1d_tables))
-        elif "min" in colname:
-            new_mean_p1d_colname = np.ma.min(
-                masked_all_mean_p1d_colname, axis=0
-            ).filled(np.nan)
-        elif "max" in colname:
-            new_mean_p1d_colname = np.ma.max(
-                masked_all_mean_p1d_colname, axis=0
-            ).filled(np.nan)
-        else:
-            continue
-        combination_mean_p1d_table[colname] = new_mean_p1d_colname
-
-    combination_cov_table = cov_tables[0][["zbin", "index_zbin"]]
-    combination_cov_table["N"] = np.sum(
-        np.array([cov_table["N"] for cov_table in cov_tables]),
-        axis=0,
-    )
-
-    if len(cov_tables) == 0:
-        combination_cov_table = None
-    else:
-        all_covariance = np.array([cov_table["covariance"] for cov_table in cov_tables])
-        masked_all_covariance = np.ma.masked_array(
-            all_covariance, np.isnan(all_covariance)
-        )
-        combination_cov_table["covariance"] = np.ma.average(
-            masked_all_covariance, axis=0
-        ).filled(np.nan)
-        combination_cov_table["k1"] = cov_tables[0]["k1"]
-        combination_cov_table["k2"] = cov_tables[0]["k2"]
-
-        if "boot_covariance" in cov_tables[0].colnames:
-            all_boot_covariance = np.array(
-                [cov_table["boot_covariance"] for cov_table in cov_tables]
-            )
-            all_error_boot_covariance = np.array(
-                [cov_table["error_boot_covariance"] for cov_table in cov_tables]
-            )
-
-            masked_all_boot_covariance = np.ma.masked_array(
-                all_boot_covariance, np.isnan(all_boot_covariance)
-            )
-            masked_all_error_boot_covariance = np.ma.masked_array(
-                all_error_boot_covariance, np.isnan(all_error_boot_covariance)
-            )
-
-            if weighted_mean:
-                weights = 1 / masked_all_error_boot_covariance**2
-                combination_cov_table["boot_covariance"] = np.ma.average(
-                    masked_all_boot_covariance, axis=0, weights=weights
-                ).filled(np.nan)
-            else:
-                combination_cov_table["boot_covariance"] = np.ma.average(
-                    masked_all_boot_covariance, axis=0
-                ).filled(np.nan)
-            combination_cov_table["error_boot_covariance"] = np.ma.average(
-                masked_all_error_boot_covariance, axis=0
-            ).filled(np.nan) / np.sqrt(len(cov_tables))
-
-    output_file = os.path.join(output_path, mean_p1d_names[0].split("/")[-1])
-    write_mean_pk1d(
-        output_file,
-        combination_mean_p1d_table,
-        combination_metadata_table,
-        combination_metadata_header,
-        combination_cov_table,
     )
 
 
