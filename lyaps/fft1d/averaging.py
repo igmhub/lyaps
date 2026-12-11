@@ -1282,23 +1282,14 @@ def compute_cov(
     sum_p1d_weights = np.nansum(p1d_weights, axis=0)
     weights_sum_product = np.outer(sum_p1d_weights, sum_p1d_weights)
 
-    p1d_groups_product_sum = np.zeros((nbins_k, nbins_k))
-    weights_product_sum = np.zeros((nbins_k, nbins_k))
-
-    for i, p1d_group in enumerate(p1d_groups):
-        # The summation is done with np.nansum instead of simple addition to not
-        # include the NaN that are present in the individual p1d.
-        # The summation is not done at the end, to prevent memory overhead.
-        p1d_groups_product_sum = np.nansum(
-            [
-                p1d_groups_product_sum,
-                np.outer(p1d_weights[i] * p1d_group, p1d_weights[i] * p1d_group),
-            ],
-            axis=0,
-        )
-        weights_product_sum = np.nansum(
-            [weights_product_sum, np.outer(p1d_weights[i], p1d_weights[i])], axis=0
-        )
+    # Sums over sub-forests of the outer products, as matrix products.
+    # NaN entries are set to zero so that they are left out of the sums,
+    # as np.nansum does.
+    weighted_groups = p1d_weights * p1d_groups
+    weighted_groups = np.where(np.isnan(weighted_groups), 0.0, weighted_groups)
+    p1d_groups_product_sum = weighted_groups.T @ weighted_groups
+    finite_weights = np.where(np.isnan(p1d_weights), 0.0, p1d_weights)
+    weights_product_sum = finite_weights.T @ finite_weights
 
     del p1d_groups, p1d_weights
 
