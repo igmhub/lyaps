@@ -287,6 +287,14 @@ def main(cmdargs):
         help="Number of bootstrap iteration used for average bootstrap",
     )
 
+    parser.add_argument(
+        "--cross-exposure",
+        action="store_true",
+        default=False,
+        required=False,
+        help="Single-exposure input: average the cross-exposure estimator of each chunk",
+    )
+
     args = parser.parse_args(cmdargs)
 
     if (args.weight_method != "no_weights") and (args.snr_cut_scheme is not None):
@@ -389,6 +397,7 @@ def main(cmdargs):
         number_bootstrap=args.nbootstrap,
         compute_bootstrap_average=args.bootstrap_average,
         number_bootstrap_average=args.nbootstrap_average,
+        cross_exposure=args.cross_exposure,
     )
 
 
