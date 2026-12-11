@@ -44,7 +44,6 @@ Issues = "https://github.com/igmhub/lyaps/issues"
 # not exist in lyaps (picca-era API) and fail at start-up.
 script-files = [
     "bin/lyapsfft1d_averaging.py",
-    "bin/lyapsfft1d_groupmean.py",
 ]
 
 [tool.setuptools.dynamic]
