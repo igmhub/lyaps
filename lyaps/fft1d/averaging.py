@@ -636,6 +636,35 @@ def inverse_variance_snr(snr, amp, zero_point):
     return np.divide(1.0, variance, out=np.ones_like(variance), where=variance != 0)
 
 
+def binned_mean_std(index, values, nbins):
+    """Mean and standard deviation (ddof=0, as np.std) of values in each bin.
+
+    Arguments
+    ---------
+    index (array-like):
+    Bin index of each value.
+
+    values (array-like):
+    Values.
+
+    nbins (int):
+    Number of bins.
+
+    Return
+    ------
+    mean, standard_dev (array-like):
+    Mean and standard deviation per bin, NaN for empty bins.
+    """
+    count = np.bincount(index, minlength=nbins)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        mean = np.bincount(index, weights=values, minlength=nbins) / count
+        standard_dev = np.sqrt(
+            np.bincount(index, weights=(values - mean[index]) ** 2, minlength=nbins)
+            / count
+        )
+    return mean, standard_dev
+
+
 def compute_average_pk_redshift(
     p1d_table,
     p1d_table_cols,
@@ -758,197 +787,208 @@ def compute_average_pk_redshift(
             snrfit_array,
         )
 
-    for ikbin, kbin in enumerate(kbin_edges[:-1]):  # Main loop 2) k bins
-        if apply_z_weights:  # special chunk selection in that case
-            delta_z = zbin_centers[1:] - zbin_centers[:-1]
-            if not np.allclose(delta_z, delta_z[0], atol=1.0e-3):
-                raise ValueError(
-                    "z bins should have equal widths with apply_z_weights."
-                )
-            delta_z = delta_z[0]
-
-            select = (p1d_table["k"] < kbin_edges[ikbin + 1]) & (
-                p1d_table["k"] > kbin_edges[ikbin]
-            )
-            if izbin in (0, nbins_z - 1):
-                # First and last bin: in order to avoid edge effects,
-                #    use only chunks within the bin
-                select = (
-                    select
-                    & (p1d_table["forest_z"] > zbin_edges[izbin])
-                    & (p1d_table["forest_z"] < zbin_edges[izbin + 1])
-                )
-            else:
-                select = (
-                    select
-                    & (p1d_table["forest_z"] < zbin_centers[izbin + 1])
-                    & (p1d_table["forest_z"] > zbin_centers[izbin - 1])
-                )
-
-            redshift_weights = (
-                1.0
-                - np.abs(p1d_table["forest_z"][select] - zbin_centers[izbin]) / delta_z
-            )
-
+    if apply_z_weights:  # special chunk selection in that case
+        delta_z = zbin_centers[1:] - zbin_centers[:-1]
+        if not np.allclose(delta_z, delta_z[0], atol=1.0e-3):
+            raise ValueError("z bins should have equal widths with apply_z_weights.")
+        delta_z = delta_z[0]
+        if izbin in (0, nbins_z - 1):
+            # First and last bin: in order to avoid edge effects,
+            #    use only chunks within the bin
+            z_low, z_high = zbin_edges[izbin], zbin_edges[izbin + 1]
         else:
-            select = (
-                (p1d_table["forest_z"] < zbin_edges[izbin + 1])
-                & (p1d_table["forest_z"] > zbin_edges[izbin])
-                & (p1d_table["k"] < kbin_edges[ikbin + 1])
-                & (p1d_table["k"] > kbin_edges[ikbin])
-            )  # select a specific (z,k) bin
+            z_low, z_high = zbin_centers[izbin - 1], zbin_centers[izbin + 1]
+    else:
+        z_low, z_high = zbin_edges[izbin], zbin_edges[izbin + 1]
+    forest_z = np.asarray(p1d_table["forest_z"])
+    select_z = (forest_z > z_low) & (forest_z < z_high)
 
-        zbin_array[ikbin] = zbin_centers[izbin]
-        index_zbin_array[ikbin] = izbin
+    # Modes of the redshift bin and index of their k bin. Strict inequalities
+    # at both k edges: a mode on an edge belongs to no bin.
+    k = np.asarray(p1d_table["k"])[select_z]
+    k_index = np.searchsorted(kbin_edges, k, side="right") - 1
+    in_bins = (k_index >= 0) & (k_index < nbins_k)
+    in_bins[in_bins] &= k[in_bins] > kbin_edges[k_index[in_bins]]
+    modes = np.flatnonzero(select_z)[in_bins]
+    k_index = k_index[in_bins]
 
-        # Counts the number of chunks in each (z,k) bin
-        num_chunks = np.ma.count(p1d_table["k"][select])
+    zbin_array[:] = zbin_centers[izbin]
+    index_zbin_array[:] = izbin
+    # Counts the number of chunks in each (z,k) bin
+    n_array[:] = np.bincount(k_index, minlength=nbins_k)
+    for ikbin in np.flatnonzero(n_array == 0):
+        userprint(
+            "Warning: 0 chunks found in bin "
+            + str(zbin_edges[izbin])
+            + "<z<"
+            + str(zbin_edges[izbin + 1])
+            + ", "
+            + str(kbin_edges[ikbin])
+            + "<k<"
+            + str(kbin_edges[ikbin + 1])
+        )
+    if apply_z_weights:
+        redshift_weights = 1.0 - np.abs(forest_z[modes] - zbin_centers[izbin]) / delta_z
 
-        n_array[ikbin] = num_chunks
-
-        if weight_method == "fit_snr":
-            if num_chunks == 0:
-                userprint(
-                    "Warning: 0 chunks found in bin "
-                    + str(zbin_edges[izbin])
-                    + "<z<"
-                    + str(zbin_edges[izbin + 1])
-                    + ", "
-                    + str(kbin_edges[ikbin])
-                    + "<k<"
-                    + str(kbin_edges[ikbin + 1])
+    # Bins left at zero (as initialized) when not computed
+    if weight_method == "no_weights":
+        computed = n_array > 0
+        for icol, col in enumerate(p1d_table_cols):
+            values = np.asarray(p1d_table[col])[modes]
+            if apply_z_weights:
+                sum_redshift_weights = np.bincount(
+                    k_index, weights=redshift_weights, minlength=nbins_k
                 )
-                continue
-            snr_bin_edges = np.arange(
-                MEANPK_FITRANGE_SNR[0], MEANPK_FITRANGE_SNR[1] + 1, 1
-            )
-            snr_bins = (snr_bin_edges[:-1] + snr_bin_edges[1:]) / 2
+                mean = (
+                    np.bincount(
+                        k_index, weights=values * redshift_weights, minlength=nbins_k
+                    )
+                    / sum_redshift_weights
+                )
+                _, standard_dev = binned_mean_std(k_index, values, nbins_k)
+                # simple analytic expression:
+                variance = (
+                    standard_dev
+                    * (
+                        np.sqrt(
+                            np.bincount(
+                                k_index, weights=redshift_weights**2, minlength=nbins_k
+                            )
+                        )
+                        / sum_redshift_weights
+                    )
+                ) ** 2
+            else:
+                mean, standard_dev = binned_mean_std(k_index, values, nbins_k)
+                # unbiased estimate: num_chunks-1
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    variance = (standard_dev / np.sqrt(n_array - 1)) ** 2
+            mean_array[icol][computed] = mean[computed]
+            variance_array[icol][computed] = variance[computed]
 
-            p1d_values = p1d_table["Pk"][select]
-            data_snr = p1d_table["forest_snr"][select]
-            mask_nan_p1d_values = (~np.isnan(p1d_values)) & (~np.isnan(data_snr))
-            data_snr, p1d_values = (
-                data_snr[mask_nan_p1d_values],
-                p1d_values[mask_nan_p1d_values],
+    elif weight_method == "fit_snr":
+        snr_bin_edges = np.arange(MEANPK_FITRANGE_SNR[0], MEANPK_FITRANGE_SNR[1] + 1, 1)
+        snr_bins = (snr_bin_edges[:-1] + snr_bin_edges[1:]) / 2
+        nbins_snr = len(snr_bins)
+
+        data_snr = np.asarray(p1d_table["forest_snr"])[modes]
+        mask_nan_p1d_values = (~np.isnan(np.asarray(p1d_table["Pk"])[modes])) & (
+            ~np.isnan(data_snr)
+        )
+        k_index_valid = k_index[mask_nan_p1d_values]
+        data_snr = data_snr[mask_nan_p1d_values]
+        if apply_z_weights:
+            redshift_weights = redshift_weights[mask_nan_p1d_values]
+
+        # Index of the (k bin, SNR bin) of the modes in the SNR fit range,
+        # SNR bins assigned as binned_statistic does
+        if len(data_snr) > 0:
+            snr_index = (
+                binned_statistic(
+                    data_snr, data_snr, statistic="count", bins=snr_bin_edges
+                ).binnumber
+                - 1
             )
-            if len(p1d_values) == 0:
-                continue
-            standard_dev, _, _ = binned_statistic(
-                data_snr, p1d_values, statistic="std", bins=snr_bin_edges
+        else:
+            snr_index = np.zeros(0, dtype=int)
+        in_snr_range = (snr_index >= 0) & (snr_index < nbins_snr)
+        k_snr_index = k_index_valid[in_snr_range] * nbins_snr + snr_index[in_snr_range]
+
+        def standard_dev_snr(values):
+            """Standard deviation of values in each (k bin, SNR bin)."""
+            _, standard_dev = binned_mean_std(
+                k_snr_index, values[in_snr_range], nbins_k * nbins_snr
             )
-            standard_dev_full = np.copy(standard_dev)
-            standard_dev, snr_bins = (
-                standard_dev[~np.isnan(standard_dev)],
-                snr_bins[~np.isnan(standard_dev)],
-            )
-            if len(standard_dev) == 0:
-                continue
-            coef = fit_variance_snr(snr_bins, standard_dev)
-            data_snr[data_snr > MEANPK_FITRANGE_SNR[1]] = MEANPK_FITRANGE_SNR[1]
-            data_snr[data_snr < 1.01] = 1.01
-            weights = inverse_variance_snr(data_snr, *coef)
+            return standard_dev.reshape(nbins_k, nbins_snr)
+
+        def fit_snr_all_kbins(standard_dev):
+            """Fit of the variance vs SNR in each computed k bin."""
+            coef = np.zeros((nbins_k, 2))
+            for ikbin in np.flatnonzero(computed):
+                fitted = ~np.isnan(standard_dev[ikbin])
+                coef[ikbin] = fit_variance_snr(
+                    snr_bins[fitted], standard_dev[ikbin, fitted]
+                )
+            return coef
+
+        standard_dev_full = standard_dev_snr(
+            np.asarray(p1d_table["Pk"])[modes][mask_nan_p1d_values]
+        )
+        computed = (
+            (n_array > 0)
+            & (np.bincount(k_index_valid, minlength=nbins_k) > 0)
+            & np.any(~np.isnan(standard_dev_full), axis=1)
+        )
+        coef = fit_snr_all_kbins(standard_dev_full)
+        data_snr[data_snr > MEANPK_FITRANGE_SNR[1]] = MEANPK_FITRANGE_SNR[1]
+        data_snr[data_snr < 1.01] = 1.01
+        weights = inverse_variance_snr(
+            data_snr, coef[k_index_valid, 0], coef[k_index_valid, 1]
+        )
+        snrfit_array[computed, 0] = zbin_centers[izbin]
+        snrfit_array[computed, 1] = (kbin_edges[:-1] + kbin_edges[1:])[computed] / 2.0
+        snrfit_array[computed, 2:4] = coef[computed]
+        snrfit_array[computed, 4:] = standard_dev_full[computed]
 
         for icol, col in enumerate(p1d_table_cols):
-            if num_chunks == 0:
-                userprint(
-                    "Warning: 0 chunks found in bin "
-                    + str(zbin_edges[izbin])
-                    + "<z<"
-                    + str(zbin_edges[izbin + 1])
-                    + ", "
-                    + str(kbin_edges[ikbin])
-                    + "<k<"
-                    + str(kbin_edges[ikbin + 1])
+            data_values = np.asarray(p1d_table[col])[modes][mask_nan_p1d_values]
+            # Fit function to observed dispersion in col:
+            coef_col = fit_snr_all_kbins(standard_dev_snr(data_values))
+            # Model variance from fit function
+            weights_col = inverse_variance_snr(
+                data_snr, coef_col[k_index_valid, 0], coef_col[k_index_valid, 1]
+            )
+            if apply_z_weights:
+                mean = np.bincount(
+                    k_index_valid,
+                    weights=data_values * (weights * redshift_weights),
+                    minlength=nbins_k,
+                ) / np.bincount(
+                    k_index_valid, weights=weights * redshift_weights, minlength=nbins_k
                 )
-                continue
-
-            if weight_method == "fit_snr":
-                snr_bin_edges = np.arange(
-                    MEANPK_FITRANGE_SNR[0], MEANPK_FITRANGE_SNR[1] + 1, 1
-                )
-                snr_bins = (snr_bin_edges[:-1] + snr_bin_edges[1:]) / 2
-
-                data_values = p1d_table[col][select]
-                data_snr = p1d_table["forest_snr"][select]
-                data_snr, data_values = (
-                    data_snr[mask_nan_p1d_values],
-                    data_values[mask_nan_p1d_values],
-                )
-                # Fit function to observed dispersion in col:
-                standard_dev_col, _, _ = binned_statistic(
-                    data_snr, data_values, statistic="std", bins=snr_bin_edges
-                )
-                standard_dev_col, snr_bins = (
-                    standard_dev_col[~np.isnan(standard_dev_col)],
-                    snr_bins[~np.isnan(standard_dev_col)],
-                )
-
-                coef_col = fit_variance_snr(snr_bins, standard_dev_col)
-
-                # Model variance from fit function
-                data_snr[data_snr > MEANPK_FITRANGE_SNR[1]] = MEANPK_FITRANGE_SNR[1]
-                data_snr[data_snr < 1.01] = 1.01
-                weights_col = inverse_variance_snr(data_snr, *coef_col)
-                if apply_z_weights:
-                    mean = np.average(data_values, weights=weights * redshift_weights)
-                else:
-                    mean = np.average(data_values, weights=weights)
-                if not np.any(coef_col):
-                    # No dispersion in col: zero error
-                    variance = 0.0
-                elif apply_z_weights:
-                    # Analytic expression for the re-weighted average:
-                    variance = (
-                        np.sum(weights_col * redshift_weights)
-                        / np.sum(weights_col) ** 2
+                # Analytic expression for the re-weighted average:
+                variance = (
+                    np.bincount(
+                        k_index_valid,
+                        weights=weights_col * redshift_weights,
+                        minlength=nbins_k,
                     )
-                else:
-                    variance = 1 / np.sum(weights_col)
-                if col == "Pk":
-                    standard_dev = np.concatenate(
-                        [
-                            standard_dev,
-                            np.full(len(standard_dev[np.isnan(standard_dev)]), np.nan),
-                        ]
-                    )
-                    snrfit_array[ikbin, 0:4] = [
-                        zbin_centers[izbin],
-                        (kbin + kbin_edges[ikbin + 1]) / 2.0,
-                        coef[0],
-                        coef[1],
-                    ]
-                    snrfit_array[ikbin, 4:] = standard_dev_full  # also save nan values
-
-            elif weight_method == "no_weights":
-                if apply_z_weights:
-                    mean = np.average(p1d_table[col][select], weights=redshift_weights)
-                    # simple analytic expression:
-                    variance = (
-                        np.std(p1d_table[col][select])
-                        * (
-                            np.sqrt(np.sum(redshift_weights**2))
-                            / np.sum(redshift_weights)
-                        )
-                    ) ** 2
-                else:
-                    mean = np.mean(p1d_table[col][select])
-                    # unbiased estimate: num_chunks-1
-                    variance = (
-                        np.std(p1d_table[col][select]) / np.sqrt(num_chunks - 1)
-                    ) ** 2
-
+                    / np.bincount(k_index_valid, weights=weights_col, minlength=nbins_k)
+                    ** 2
+                )
             else:
-                raise ValueError("Option for 'weight_method' argument not found")
+                mean = np.bincount(
+                    k_index_valid, weights=data_values * weights, minlength=nbins_k
+                ) / np.bincount(k_index_valid, weights=weights, minlength=nbins_k)
+                variance = 1 / np.bincount(
+                    k_index_valid, weights=weights_col, minlength=nbins_k
+                )
+            # No dispersion in col: zero error
+            variance[~np.any(coef_col, axis=1)] = 0.0
+            mean_array[icol][computed] = mean[computed]
+            variance_array[icol][computed] = variance[computed]
 
-            minimum = np.min((p1d_table[col][select]))
-            maximum = np.max((p1d_table[col][select]))
-            mean_array[icol][ikbin] = mean
-            variance_array[icol][ikbin] = variance
-            min_array[icol][ikbin] = minimum
-            max_array[icol][ikbin] = maximum
-            if not nomedians:
-                median = np.median((p1d_table[col][select]))
-                median_array[icol][ikbin] = median
+    else:
+        raise ValueError("Option for 'weight_method' argument not found")
+
+    # Minimum, maximum and median over all the modes of each bin
+    if not nomedians:
+        order = np.argsort(k_index, kind="stable")
+        bounds = np.concatenate([[0], np.cumsum(n_array)])
+    for icol, col in enumerate(p1d_table_cols):
+        values = np.asarray(p1d_table[col])[modes]
+        minimum = np.full(nbins_k, np.inf)
+        maximum = np.full(nbins_k, -np.inf)
+        np.minimum.at(minimum, k_index, values)
+        np.maximum.at(maximum, k_index, values)
+        min_array[icol][computed] = minimum[computed]
+        max_array[icol][computed] = maximum[computed]
+        if not nomedians:
+            values = values[order]
+            for ikbin in np.flatnonzero(computed):
+                median_array[icol][ikbin] = np.median(
+                    values[bounds[ikbin] : bounds[ikbin + 1]]
+                )
     return (
         zbin_array,
         index_zbin_array,
