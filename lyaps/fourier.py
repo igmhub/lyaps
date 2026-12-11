@@ -22,7 +22,8 @@ _available_resolution_correction_options = [
     "mean_window",
 ]
 # Random generator of the noise realisations:
-# - "chunk": independent generator per chunk, seeded with (seed, LOS_ID, CHUNK_ID).
+# - "chunk": independent generator per chunk, seeded with (seed, LOS_ID, CHUNK_ID,
+#   EXPID values of the header if any).
 # - "global": numpy's global generator, seeded at each file in main (picca, debug).
 _available_noise_random_generators = [
     "chunk",
@@ -86,8 +87,11 @@ class FourierSpaceDelta(Delta):
             if random_seed is None:
                 random_generator = np.random.default_rng()
             else:
+                # EXPID: single exposures of one chunk share LOS_ID and CHUNK_ID.
+                expids = str(real_space_delta.metadata.get("EXPID", "")).split(",")
                 random_generator = np.random.default_rng(
                     [random_seed, int(real_space_delta.metadata["LOS_ID"]), chunk_id or 0]
+                    + [int(expid) for expid in expids if expid]
                 )
         elif noise_random_generator == "global":
             random_generator = np.random

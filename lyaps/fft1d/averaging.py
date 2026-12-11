@@ -25,6 +25,7 @@ from scipy.optimize import nnls
 from scipy.stats import binned_statistic
 
 from lyaps.constants import ABSORBER_IGM, SPEED_LIGHT
+from lyaps.fft1d.cross_exposure import cross_exposure_chunks
 from lyaps.fft1d.utils import MEANPK_FITRANGE_SNR, fitfunc_variance_pk1d
 from lyaps.fourier import FourierSpaceDelta
 from lyaps.utils import userprint
@@ -35,6 +36,13 @@ _fourier_columns_for_averaging = [
     "WAVENUMBER",
     "POWER_SPECTRUM_NOISE",
     "DELTA_DIFF",
+    "RESOLUTION_CORRECTION",
+]
+# Columns of a fourier-delta file used by cross_exposure_chunks.
+_fourier_columns_for_cross_exposure = [
+    "DELTA",
+    "WAVENUMBER",
+    "DELTA_NOISE",
     "RESOLUTION_CORRECTION",
 ]
 
@@ -60,7 +68,12 @@ def fourier_delta_to_pk1d_table(fourier_delta):
 
 
 def read_pk1d(
-    filename, kbin_edges, snrcut=None, zbins_snrcut=None, skymask_matrices=None
+    filename,
+    kbin_edges,
+    snrcut=None,
+    zbins_snrcut=None,
+    skymask_matrices=None,
+    cross_exposure=False,
 ):
     """Read Pk1D data from a single file.
 
@@ -86,6 +99,10 @@ def read_pk1d(
     The corrected powers are stored into "Pk_raw_skycorr" and "Pk_noise_skycorr".
     Note that this correction makes sense only after the Pks have been averaged over sightlines.
 
+    cross_exposure: bool
+    If True, the chunks are single exposures, replaced by the cross-exposure
+    estimator of each (LOS_ID, CHUNK_ID) group (see cross_exposure.py).
+
     Return
     ------
     p1d_table: Table
@@ -100,15 +117,27 @@ def read_pk1d(
     if skymask_matrices is not None:
         meanz_skymatrices = np.array([x[0] for x in skymask_matrices])
     with fitsio.FITS(filename, "r") as hdus:
-        for i, hdu in enumerate(hdus[1:]):
-            chunk_header = hdu.read_header()
-            colnames = hdu.get_colnames()
-            # DELTA_DIFF is optional
-            columns = [c for c in _fourier_columns_for_averaging if c in colnames]
-            chunk_table = fourier_delta_to_pk1d_table(
-                FourierSpaceDelta.from_fitsio(hdu, columns=columns)
+        if cross_exposure:
+            chunks = cross_exposure_chunks(
+                [
+                    FourierSpaceDelta.from_fitsio(
+                        hdu, columns=_fourier_columns_for_cross_exposure
+                    )
+                    for hdu in hdus[1:]
+                ]
             )
-
+        else:
+            chunks = []
+            for hdu in hdus[1:]:
+                # DELTA_DIFF is optional
+                columns = [
+                    c for c in _fourier_columns_for_averaging if c in hdu.get_colnames()
+                ]
+                fourier_delta = FourierSpaceDelta.from_fitsio(hdu, columns=columns)
+                chunks.append(
+                    (fourier_delta_to_pk1d_table(fourier_delta), hdu.read_header())
+                )
+        for i, (chunk_table, chunk_header) in enumerate(chunks):
             if skymask_matrices is not None:
                 chunk_table["Pk_raw_skycorr"] = chunk_table["Pk_raw"]
                 chunk_table["Pk_noise_skycorr"] = chunk_table["Pk_noise"]
@@ -1581,6 +1610,7 @@ def run_averaging(
     number_bootstrap=50,
     compute_bootstrap_average=False,
     number_bootstrap_average=1000,
+    cross_exposure=False,
 ):
     """
     Read individual P1Ds from a set of fourier-delta files and compute P1D statistics.
@@ -1612,7 +1642,10 @@ def run_averaging(
     with Pool(ncpu) as pool:
         output_readpk1d = pool.starmap(
             read_pk1d,
-            [[f, kbin_edges, snrcut, zbins_snrcut, skymask_matrices] for f in files],
+            [
+                [f, kbin_edges, snrcut, zbins_snrcut, skymask_matrices, cross_exposure]
+                for f in files
+            ],
         )
 
     output_readpk1d = [x for x in output_readpk1d if x is not None]
