@@ -21,7 +21,7 @@ import fitsio
 import numpy as np
 from astropy.stats import bootstrap
 from astropy.table import Table, vstack
-from scipy.optimize import curve_fit
+from scipy.optimize import nnls
 from scipy.stats import binned_statistic
 
 from lyaps.constants import ABSORBER_IGM, SPEED_LIGHT
@@ -589,6 +589,53 @@ def fill_average_pk(
             snrfit_table[index_mean[0] : index_mean[1], :] = snrfit_array
 
 
+def fit_variance_snr(snr_bins, standard_dev):
+    """Fit fitfunc_variance_pk1d to the variance measured in SNR bins.
+
+    The model amp / (snr - 1)**2 + zero_point is linear in its two
+    non-negative coefficients: NNLS gives the exact least-squares solution.
+
+    Arguments
+    ---------
+    snr_bins (array-like):
+    Centers of the SNR bins.
+
+    standard_dev (array-like):
+    Standard deviation of the values in each SNR bin.
+
+    Return
+    ------
+    coef (array-like):
+    Fitted coefficients (amp, zero_point).
+    """
+    design = np.column_stack([1 / (snr_bins - 1) ** 2, np.ones(len(snr_bins))])
+    coef, _ = nnls(design, standard_dev**2)
+    return coef
+
+
+def inverse_variance_snr(snr, amp, zero_point):
+    """Inverse of the variance fitted as a function of SNR (fitfunc_variance_pk1d).
+
+    A zero fitted variance (no dispersion in the bin, e.g. one mode per SNR bin)
+    gives a weight of one, i.e. equal weights in the bin.
+
+    Arguments
+    ---------
+    snr (array-like):
+    Signal-to-noise ratio of the chunks.
+
+    amp, zero_point (float or array-like):
+    Fitted coefficients.
+
+    Return
+    ------
+    weights (array-like):
+    Inverse variance, one where the fitted variance is zero.
+    """
+    variance = np.asarray(fitfunc_variance_pk1d(snr, amp, zero_point), dtype=float)
+    return np.divide(1.0, variance, out=np.ones_like(variance), where=variance != 0)
+
+
 def compute_average_pk_redshift(
     p1d_table,
     p1d_table_cols,
@@ -796,16 +843,10 @@ def compute_average_pk_redshift(
             )
             if len(standard_dev) == 0:
                 continue
-            coef, *_ = curve_fit(
-                fitfunc_variance_pk1d,
-                snr_bins,
-                standard_dev**2,
-                bounds=(0, np.inf),
-            )
+            coef = fit_variance_snr(snr_bins, standard_dev)
             data_snr[data_snr > MEANPK_FITRANGE_SNR[1]] = MEANPK_FITRANGE_SNR[1]
             data_snr[data_snr < 1.01] = 1.01
-            variance_estimated = fitfunc_variance_pk1d(data_snr, *coef)
-            weights = 1.0 / variance_estimated
+            weights = inverse_variance_snr(data_snr, *coef)
 
         for icol, col in enumerate(p1d_table_cols):
             if num_chunks == 0:
@@ -842,23 +883,20 @@ def compute_average_pk_redshift(
                     snr_bins[~np.isnan(standard_dev_col)],
                 )
 
-                coef_col, *_ = curve_fit(
-                    fitfunc_variance_pk1d,
-                    snr_bins,
-                    standard_dev_col**2,
-                    bounds=(0, np.inf),
-                )
+                coef_col = fit_variance_snr(snr_bins, standard_dev_col)
 
                 # Model variance from fit function
                 data_snr[data_snr > MEANPK_FITRANGE_SNR[1]] = MEANPK_FITRANGE_SNR[1]
                 data_snr[data_snr < 1.01] = 1.01
-                variance_estimated_col = fitfunc_variance_pk1d(data_snr, *coef_col)
-                weights_col = 1.0 / variance_estimated_col
+                weights_col = inverse_variance_snr(data_snr, *coef_col)
                 if apply_z_weights:
                     mean = np.average(data_values, weights=weights * redshift_weights)
                 else:
                     mean = np.average(data_values, weights=weights)
-                if apply_z_weights:
+                if not np.any(coef_col):
+                    # No dispersion in col: zero error
+                    variance = 0.0
+                elif apply_z_weights:
                     # Analytic expression for the re-weighted average:
                     variance = (
                         np.sum(weights_col * redshift_weights)
@@ -1167,7 +1205,7 @@ def compute_p1d_groups(
     if weight_method == "fit_snr":
         index_slice = mean_p1d_table_regular_slice(izbin, nbins_k)
         snrfit_z = snrfit_table[index_slice[0] : index_slice[1], :]
-        p1d_sub_table["weight"] = 1 / fitfunc_variance_pk1d(
+        p1d_sub_table["weight"] = inverse_variance_snr(
             p1d_table["forest_snr"][select_z],
             snrfit_z[k_index[select_z], 2],
             snrfit_z[k_index[select_z], 3],
