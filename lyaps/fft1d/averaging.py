@@ -921,6 +921,9 @@ def compute_average_pk_redshift(
             snr_index = np.zeros(0, dtype=int)
         in_snr_range = (snr_index >= 0) & (snr_index < nbins_snr)
         k_snr_index = k_index_valid[in_snr_range] * nbins_snr + snr_index[in_snr_range]
+        count_snr = np.bincount(k_snr_index, minlength=nbins_k * nbins_snr).reshape(
+            nbins_k, nbins_snr
+        )
 
         def standard_dev_snr(values):
             """Standard deviation of values in each (k bin, SNR bin)."""
@@ -961,7 +964,8 @@ def compute_average_pk_redshift(
         for icol, col in enumerate(p1d_table_cols):
             data_values = np.asarray(p1d_table[col])[modes][mask_nan_p1d_values]
             # Fit function to observed dispersion in col:
-            coef_col = fit_snr_all_kbins(standard_dev_snr(data_values))
+            standard_dev_col = standard_dev_snr(data_values)
+            coef_col = fit_snr_all_kbins(standard_dev_col)
             # Model variance from fit function
             weights_col = inverse_variance_snr(
                 data_snr, coef_col[k_index_valid, 0], coef_col[k_index_valid, 1]
@@ -1006,8 +1010,11 @@ def compute_average_pk_redshift(
                     )
                     / sum_weights**2
                 )
-            # No dispersion in col: zero error
+            # No dispersion in col: zero error. Dispersion not measured
+            # (no SNR bin with two modes): NaN
             variance[~np.any(coef_col, axis=1)] = 0.0
+            measured = np.any((count_snr >= 2) & ~np.isnan(standard_dev_col), axis=1)
+            variance[~measured] = np.nan
             mean_array[icol][computed] = mean[computed]
             variance_array[icol][computed] = variance[computed]
 
