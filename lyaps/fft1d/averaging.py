@@ -967,22 +967,26 @@ def compute_average_pk_redshift(
                 data_snr, coef_col[k_index_valid, 0], coef_col[k_index_valid, 1]
             )
             if apply_z_weights:
-                mean = np.bincount(
-                    k_index_valid,
-                    weights=data_values * (weights * redshift_weights),
-                    minlength=nbins_k,
-                ) / np.bincount(
+                sum_weights = np.bincount(
                     k_index_valid, weights=weights * redshift_weights, minlength=nbins_k
                 )
-                # Analytic expression for the re-weighted average:
+                mean = (
+                    np.bincount(
+                        k_index_valid,
+                        weights=data_values * (weights * redshift_weights),
+                        minlength=nbins_k,
+                    )
+                    / sum_weights
+                )
+                # Variance of this mean, weighted by the Pk and redshift
+                # weights, with 1 / weights_col the variance of each mode of col
                 variance = (
                     np.bincount(
                         k_index_valid,
-                        weights=weights_col * redshift_weights,
+                        weights=(weights * redshift_weights) ** 2 / weights_col,
                         minlength=nbins_k,
                     )
-                    / np.bincount(k_index_valid, weights=weights_col, minlength=nbins_k)
-                    ** 2
+                    / sum_weights**2
                 )
             else:
                 sum_weights = np.bincount(k_index_valid, weights=weights, minlength=nbins_k)
