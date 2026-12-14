@@ -231,6 +231,7 @@ def compute_fourier_chunks(
                 chunk,
                 fourier_config_dict,
                 chunk_id=chunk.metadata["CHUNK_ID"],
+                zero_padding=delta_config_dict["zero padding"],
             )
         )
 

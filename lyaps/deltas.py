@@ -11,6 +11,7 @@ _available_weight_definition = [
     "file",
     "ivar",
     "flat",
+    "mask",
 ]
 
 
@@ -183,6 +184,9 @@ class RealSpaceDelta(Delta):
                 )
         elif wavelength_weight_definition == "flat":
             self.weight = np.ones_like(self.delta)
+        elif wavelength_weight_definition == "mask":
+            # Flat over the measured pixels: zero weight where IVAR = 0.
+            self.weight = np.where(self.ivar > 0, 1.0, 0.0)
 
         if not (hasattr(self, "weight")):
             raise ValueError(

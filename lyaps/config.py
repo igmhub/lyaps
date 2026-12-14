@@ -6,6 +6,7 @@ from lyaps.deltas import _available_weight_definition
 from lyaps.fourier import (
     _available_grouping_methods,
     _available_noise_random_generators,
+    _available_power_normalisations,
     _available_resolution_correction,
     _available_resolution_correction_options,
 )
@@ -79,6 +80,7 @@ accepted_fourier_options = [
     "number noise realization",
     "white noise assumption",
     "rebin diff noise",
+    "power normalisation",
 ]
 
 mandatory_fourier_options = []
@@ -128,6 +130,7 @@ default_config = {
         "number noise realization": 200,
         "white noise assumption": True,
         "rebin diff noise": False,
+        "power normalisation": "mask",
     },
 }
 
@@ -240,6 +243,11 @@ def validate_options(general_dict, delta_dict, fourier_dict):
         _available_noise_random_generators,
         "noise random generator",
     )
+    check_value(
+        fourier_dict["power normalisation"],
+        _available_power_normalisations,
+        "power normalisation",
+    )
 
     number_noise_realization = fourier_dict["number noise realization"]
     if not isinstance(number_noise_realization, int) or number_noise_realization < 1:
@@ -253,6 +261,10 @@ def validate_options(general_dict, delta_dict, fourier_dict):
     if split_forest and zero_padding:
         raise ConfigError(
             "Options 'split forest' and 'zero padding' cannot both be True."
+        )
+    if zero_padding and fourier_dict["power normalisation"] == "picca":
+        raise ConfigError(
+            "Option 'power normalisation' picca cannot be used with 'zero padding' True."
         )
     if split_forest and not delta_dict["split in redshift"]:
         if delta_dict["number parts"] is None:

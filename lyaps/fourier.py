@@ -34,6 +34,15 @@ _arguments_delta_to_report = [
     "mean_redshift",
 ]
 
+# Normalisation of the power spectrum (arXiv:2505.02904, Eq. 2.26):
+# - "mask": number of measured pixels (IVAR > 0) and R^2 averaged over the mask
+#   window around each mode; always used with zero padding.
+# - "picca": number of pixels of the chunk and R^2(k_m) (DR1).
+_available_power_normalisations = [
+    "mask",
+    "picca",
+]
+
 _available_grouping_methods = {
     "file",
     "redshift",
@@ -81,6 +90,8 @@ class FourierSpaceDelta(Delta):
         resolution_correction_option="mean_kernel",
         noise_random_generator="chunk",
         random_seed=None,
+        zero_padding=False,
+        power_normalisation="mask",
     ):
 
         if noise_random_generator == "chunk":
@@ -108,11 +119,24 @@ class FourierSpaceDelta(Delta):
         delta_arguments.pop("pixel_step", None)
         delta_arguments.pop("number_masked_pixels", None)
 
+        if power_normalisation not in _available_power_normalisations:
+            raise ValueError(
+                f"The available power normalisations are "
+                f"{_available_power_normalisations}, {power_normalisation} was given"
+            )
+        mask_normalisation = zero_padding or power_normalisation == "mask"
+
+        if mask_normalisation:
+            number_measured_pixels = np.sum(real_space_delta.ivar > 0)
+        else:
+            number_measured_pixels = None
+
         wavenumber, fourier_delta = transform(
             real_space_delta.delta,
             real_space_delta.binning,
             real_space_delta.pixel_step,
             return_wavenumber=True,
+            number_measured_pixels=number_measured_pixels,
         )
 
         if "diff" in delta_arguments and delta_arguments["diff"] is not None:
@@ -142,6 +166,7 @@ class FourierSpaceDelta(Delta):
                 number_noise_realization=number_noise_realization,
                 white_noise_asumption=white_noise_asumption,
                 random_generator=random_generator,
+                number_measured_pixels=number_measured_pixels,
             )
         )
 
@@ -164,6 +189,12 @@ class FourierSpaceDelta(Delta):
             pixelization_correction=pixelization_correction,
             correction_option=resolution_correction_option,
         )
+        if mask_normalisation:
+            # R^2 averaged over the mask window around each mode (Eq. 2.26).
+            # Equal to R^2(k_m) without masked pixels and padding.
+            resolution_correction = convolve_mask_window(
+                real_space_delta.ivar > 0, resolution_correction
+            )
 
         if "weight" in delta_arguments:
             fourier_weight = real_space_delta.weight
@@ -279,32 +310,55 @@ def transform(
     binning,
     pixel_step,
     return_wavenumber=True,
+    number_measured_pixels=None,
 ):
     # Last axis: also transforms each row of a 2D array.
     number_pixels = np.shape(delta_array)[-1]
+    # Normalisation by the pixels carrying power: all of them by default, only
+    # the measured ones with zero padding (arXiv:2505.02904, Eq. 2.26).
+    if number_measured_pixels is None:
+        number_measured_pixels = number_pixels
     if binning == "linear":
-        length_lambda = pixel_step * number_pixels
+        length_lambda = pixel_step * number_measured_pixels
     elif binning == "log10":
-        length_lambda = pixel_step * SPEED_LIGHT * np.log(10.0) * number_pixels
+        length_lambda = (
+            pixel_step * SPEED_LIGHT * np.log(10.0) * number_measured_pixels
+        )
     else:
         raise ValueError(f"Binning must be {_available_binnings}, got {binning}")
 
-    num_pixels = number_pixels
     fourier_delta = rfft(delta_array)
-    fourier_delta = fourier_delta * np.sqrt(length_lambda) / num_pixels
+    fourier_delta = fourier_delta * np.sqrt(length_lambda) / number_measured_pixels
     if return_wavenumber:
         wavenumber = (
             2
             * np.pi
             * rfftfreq(
-                num_pixels,
-                length_lambda / num_pixels,
+                number_pixels,
+                length_lambda / number_measured_pixels,
             )
         )
     else:
         wavenumber = None
 
     return wavenumber, fourier_delta
+
+
+def convolve_mask_window(mask, resolution_correction):
+    # sum_o W_{m-o} R^2(k_o) / sum_o W_o, W = |FFT(mask)|^2, circular over the
+    # grid modes; R^2 given on the rfft modes (even in k).
+    number_pixels = mask.size
+    window = np.abs(np.fft.fft(mask)) ** 2
+    resolution_full = np.concatenate(
+        [
+            resolution_correction,
+            resolution_correction[1 : (number_pixels + 1) // 2][::-1],
+        ]
+    )
+    convolution = np.real(
+        np.fft.ifft(np.fft.fft(window) * np.fft.fft(resolution_full))
+    )
+    return convolution[: resolution_correction.size] / np.sum(window)
 
 
 def compute_noise_power_spectra(
@@ -316,6 +370,7 @@ def compute_noise_power_spectra(
     number_noise_realization=500,
     white_noise_asumption=False,
     random_generator=None,
+    number_measured_pixels=None,
 ):
     if random_generator is None:
         random_generator = np.random.default_rng()
@@ -335,6 +390,7 @@ def compute_noise_power_spectra(
         binning,
         pixel_step,
         return_wavenumber=False,
+        number_measured_pixels=number_measured_pixels,
     )
     # Sum over axis 0 adds the rows in order, as the former running sum.
     average_power_spectrum_noise = np.sum(
@@ -355,6 +411,7 @@ def compute_noise_power_spectra(
             binning,
             pixel_step,
             return_wavenumber=False,
+            number_measured_pixels=number_measured_pixels,
         )
     else:
         fourier_delta_diff = None
@@ -523,6 +580,7 @@ def fourier_transform_one_delta_object(
     delta_object,
     fourrier_config_dict,
     chunk_id=None,
+    zero_padding=False,
 ):
 
     number_noise_realization = fourrier_config_dict["number noise realization"]
@@ -533,6 +591,7 @@ def fourier_transform_one_delta_object(
     resolution_correction_option = fourrier_config_dict["resolution correction option"]
     noise_random_generator = fourrier_config_dict["noise random generator"]
     random_seed = fourrier_config_dict["random seed"]
+    power_normalisation = fourrier_config_dict["power normalisation"]
 
     return FourierSpaceDelta.from_real_space_delta(
         delta_object,
@@ -545,6 +604,8 @@ def fourier_transform_one_delta_object(
         resolution_correction_option=resolution_correction_option,
         noise_random_generator=noise_random_generator,
         random_seed=random_seed,
+        zero_padding=zero_padding,
+        power_normalisation=power_normalisation,
     )
 
 
