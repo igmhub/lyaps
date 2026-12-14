@@ -49,7 +49,7 @@ def fitfunc_variance_pk1d(snr, amp, zero_point):
 def skyline_mask_matrices_desi(
     z_parts,
     skyline_mask_file,
-    minwave=DEFAULT_DWAVE_SKYMASK,
+    minwave=DEFAULT_MINWAVE_SKYMASK,
     maxwave=DEFAULT_MAXWAVE_SKYMASK,
     dwave=DEFAULT_DWAVE_SKYMASK,
 ):
