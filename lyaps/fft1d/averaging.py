@@ -985,11 +985,22 @@ def compute_average_pk_redshift(
                     ** 2
                 )
             else:
-                mean = np.bincount(
-                    k_index_valid, weights=data_values * weights, minlength=nbins_k
-                ) / np.bincount(k_index_valid, weights=weights, minlength=nbins_k)
-                variance = 1 / np.bincount(
-                    k_index_valid, weights=weights_col, minlength=nbins_k
+                sum_weights = np.bincount(k_index_valid, weights=weights, minlength=nbins_k)
+                mean = (
+                    np.bincount(
+                        k_index_valid, weights=data_values * weights, minlength=nbins_k
+                    )
+                    / sum_weights
+                )
+                # Variance of this mean, weighted by the Pk weights, with
+                # 1 / weights_col the variance of each mode of col
+                variance = (
+                    np.bincount(
+                        k_index_valid,
+                        weights=weights**2 / weights_col,
+                        minlength=nbins_k,
+                    )
+                    / sum_weights**2
                 )
             # No dispersion in col: zero error
             variance[~np.any(coef_col, axis=1)] = 0.0
