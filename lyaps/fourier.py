@@ -81,6 +81,7 @@ class FourierSpaceDelta(Delta):
         resolution_correction_option="mean_kernel",
         noise_random_generator="chunk",
         random_seed=None,
+        zero_padding=False,
     ):
 
         if noise_random_generator == "chunk":
@@ -108,11 +109,17 @@ class FourierSpaceDelta(Delta):
         delta_arguments.pop("pixel_step", None)
         delta_arguments.pop("number_masked_pixels", None)
 
+        if zero_padding:
+            number_measured_pixels = np.sum(real_space_delta.ivar > 0)
+        else:
+            number_measured_pixels = None
+
         wavenumber, fourier_delta = transform(
             real_space_delta.delta,
             real_space_delta.binning,
             real_space_delta.pixel_step,
             return_wavenumber=True,
+            number_measured_pixels=number_measured_pixels,
         )
 
         if "diff" in delta_arguments and delta_arguments["diff"] is not None:
@@ -142,6 +149,7 @@ class FourierSpaceDelta(Delta):
                 number_noise_realization=number_noise_realization,
                 white_noise_asumption=white_noise_asumption,
                 random_generator=random_generator,
+                number_measured_pixels=number_measured_pixels,
             )
         )
 
@@ -279,26 +287,32 @@ def transform(
     binning,
     pixel_step,
     return_wavenumber=True,
+    number_measured_pixels=None,
 ):
     # Last axis: also transforms each row of a 2D array.
     number_pixels = np.shape(delta_array)[-1]
+    # Normalisation by the pixels carrying power: all of them by default, only
+    # the measured ones with zero padding (arXiv:2505.02904, Eq. 2.26).
+    if number_measured_pixels is None:
+        number_measured_pixels = number_pixels
     if binning == "linear":
-        length_lambda = pixel_step * number_pixels
+        length_lambda = pixel_step * number_measured_pixels
     elif binning == "log10":
-        length_lambda = pixel_step * SPEED_LIGHT * np.log(10.0) * number_pixels
+        length_lambda = (
+            pixel_step * SPEED_LIGHT * np.log(10.0) * number_measured_pixels
+        )
     else:
         raise ValueError(f"Binning must be {_available_binnings}, got {binning}")
 
-    num_pixels = number_pixels
     fourier_delta = rfft(delta_array)
-    fourier_delta = fourier_delta * np.sqrt(length_lambda) / num_pixels
+    fourier_delta = fourier_delta * np.sqrt(length_lambda) / number_measured_pixels
     if return_wavenumber:
         wavenumber = (
             2
             * np.pi
             * rfftfreq(
-                num_pixels,
-                length_lambda / num_pixels,
+                number_pixels,
+                length_lambda / number_measured_pixels,
             )
         )
     else:
@@ -316,6 +330,7 @@ def compute_noise_power_spectra(
     number_noise_realization=500,
     white_noise_asumption=False,
     random_generator=None,
+    number_measured_pixels=None,
 ):
     if random_generator is None:
         random_generator = np.random.default_rng()
@@ -335,6 +350,7 @@ def compute_noise_power_spectra(
         binning,
         pixel_step,
         return_wavenumber=False,
+        number_measured_pixels=number_measured_pixels,
     )
     # Sum over axis 0 adds the rows in order, as the former running sum.
     average_power_spectrum_noise = np.sum(
@@ -355,6 +371,7 @@ def compute_noise_power_spectra(
             binning,
             pixel_step,
             return_wavenumber=False,
+            number_measured_pixels=number_measured_pixels,
         )
     else:
         fourier_delta_diff = None
@@ -523,6 +540,7 @@ def fourier_transform_one_delta_object(
     delta_object,
     fourrier_config_dict,
     chunk_id=None,
+    zero_padding=False,
 ):
 
     number_noise_realization = fourrier_config_dict["number noise realization"]
@@ -545,6 +563,7 @@ def fourier_transform_one_delta_object(
         resolution_correction_option=resolution_correction_option,
         noise_random_generator=noise_random_generator,
         random_seed=random_seed,
+        zero_padding=zero_padding,
     )
 
 
