@@ -127,12 +127,20 @@ class FourierSpaceDelta(Delta):
         mask_normalisation = zero_padding or power_normalisation == "mask"
 
         if mask_normalisation:
-            number_measured_pixels = np.sum(real_space_delta.ivar > 0)
+            # Pixel weights w (0 for masked pixels): FFT of w * delta, normalised
+            # by sum(w^2), the number of measured pixels for 0/1 weights (Eq. 2.26).
+            pixel_weights = getattr(real_space_delta, "weight", None)
+            if pixel_weights is None:
+                pixel_weights = (real_space_delta.ivar > 0).astype(float)
+            number_measured_pixels = np.sum(pixel_weights**2)
+            delta_array = pixel_weights * real_space_delta.delta
         else:
+            pixel_weights = None
             number_measured_pixels = None
+            delta_array = real_space_delta.delta
 
         wavenumber, fourier_delta = transform(
-            real_space_delta.delta,
+            delta_array,
             real_space_delta.binning,
             real_space_delta.pixel_step,
             return_wavenumber=True,
@@ -155,6 +163,8 @@ class FourierSpaceDelta(Delta):
                 real_space_delta.pixel_step,
                 random_generator=random_generator,
             )
+        if pixel_weights is not None and exposures_diff is not None:
+            exposures_diff = pixel_weights * exposures_diff
 
         fourier_delta_noise, power_spectrum_noise, fourier_delta_diff = (
             compute_noise_power_spectra(
@@ -167,6 +177,7 @@ class FourierSpaceDelta(Delta):
                 white_noise_asumption=white_noise_asumption,
                 random_generator=random_generator,
                 number_measured_pixels=number_measured_pixels,
+                pixel_weights=pixel_weights,
             )
         )
 
@@ -190,10 +201,10 @@ class FourierSpaceDelta(Delta):
             correction_option=resolution_correction_option,
         )
         if mask_normalisation:
-            # R^2 averaged over the mask window around each mode (Eq. 2.26).
+            # R^2 averaged over the weight window around each mode (Eq. 2.26).
             # Equal to R^2(k_m) without masked pixels and padding.
             resolution_correction = convolve_mask_window(
-                real_space_delta.ivar > 0, resolution_correction
+                pixel_weights, resolution_correction
             )
 
         if "weight" in delta_arguments:
@@ -345,8 +356,8 @@ def transform(
 
 
 def convolve_mask_window(mask, resolution_correction):
-    # sum_o W_{m-o} R^2(k_o) / sum_o W_o, W = |FFT(mask)|^2, circular over the
-    # grid modes; R^2 given on the rfft modes (even in k).
+    # sum_o W_{m-o} R^2(k_o) / sum_o W_o, W = |FFT(mask)|^2 (mask: 0/1 or pixel
+    # weights), circular over the grid modes; R^2 given on the rfft modes (even in k).
     number_pixels = mask.size
     window = np.abs(np.fft.fft(mask)) ** 2
     resolution_full = np.concatenate(
@@ -371,6 +382,7 @@ def compute_noise_power_spectra(
     white_noise_asumption=False,
     random_generator=None,
     number_measured_pixels=None,
+    pixel_weights=None,
 ):
     if random_generator is None:
         random_generator = np.random.default_rng()
@@ -385,6 +397,8 @@ def compute_noise_power_spectra(
     delta_noise[:, mask] = random_generator.normal(
         0.0, np.broadcast_to(pipeline_error, (number_noise_realization, mask.sum()))
     )
+    if pixel_weights is not None:
+        delta_noise *= pixel_weights
     _, fourier_delta_noise = transform(
         delta_noise,
         binning,
