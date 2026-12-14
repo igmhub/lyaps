@@ -1113,7 +1113,9 @@ def compute_and_fill_covariance(
 
     if compute_bootstrap:
         userprint("Computing covariance matrix with bootstrap method")
-        p1d_groups_bootstrap = []
+        # Resampled sub-forest indices only: the resampled groups are built
+        # one at a time in compute_bootstrap_cov_z.
+        params_bootstrap = []
         for izbin in range(nbins_z):
             number_sub_forests = len(p1d_groups[izbin][0])
             if number_sub_forests > 0:
@@ -1122,46 +1124,22 @@ def compute_and_fill_covariance(
                 ).astype(int)
             else:
                 bootid = np.full(number_bootstrap, None)
+            params_bootstrap.append([p1d_groups[izbin][0], p1d_groups[izbin][1], bootid])
 
-            for iboot in range(number_bootstrap):
-                if bootid[iboot] is None:
-                    (
-                        p1d_weights_z,
-                        p1d_groups_z,
-                    ) = ([], [])
-                else:
-                    p1d_weights_z = p1d_groups[izbin][0][bootid[iboot]]
-                    p1d_groups_z = p1d_groups[izbin][1][bootid[iboot]]
-                p1d_groups_bootstrap.append(
-                    [
-                        p1d_weights_z,
-                        p1d_groups_z,
-                    ]
-                )
-
-        func = partial(
-            compute_cov,
-            nbins_k,
-            normalization=covariance_normalization,
-        )
+        func = partial(compute_bootstrap_cov_z, nbins_k, covariance_normalization)
         if number_worker == 1:
-            output_cov = [func(*p) for p in p1d_groups_bootstrap]
+            output_boot = [func(*p) for p in params_bootstrap]
         else:
             with Pool(number_worker) as pool:
-                output_cov = pool.starmap(func, p1d_groups_bootstrap)
+                output_boot = pool.starmap(func, params_bootstrap)
 
         for izbin in range(nbins_z):
-            boot_cov = []
-            for iboot in range(number_bootstrap):
-                covariance_array = (output_cov[izbin * number_bootstrap + iboot],)
-                boot_cov.append(covariance_array)
-
             index_cov = cov_table_regular_slice(izbin, nbins_k)
-            cov_table["boot_covariance"][index_cov[0] : index_cov[1]] = np.nanmean(
-                boot_cov, axis=0
-            )
-            cov_table["error_boot_covariance"][index_cov[0] : index_cov[1]] = np.nanstd(
-                boot_cov, axis=0
+            cov_table["boot_covariance"][index_cov[0] : index_cov[1]] = output_boot[
+                izbin
+            ][0]
+            cov_table["error_boot_covariance"][index_cov[0] : index_cov[1]] = (
+                output_boot[izbin][1]
             )
 
     if compute_bootstrap_average:
@@ -1194,6 +1172,50 @@ def compute_and_fill_covariance(
             cov_table["boot_average_covariance"][
                 index_cov[0] : index_cov[1]
             ] = boot_average_cov
+
+
+def compute_bootstrap_cov_z(
+    nbins_k,
+    normalization,
+    p1d_weights,
+    p1d_groups,
+    bootid,
+):
+    """Mean and standard deviation of the covariance over bootstrap resamples
+    of the sub-forests of one redshift bin, one resample at a time.
+
+    Arguments
+    ---------
+    nbins_k (int):
+    Number of k bins.
+
+    normalization (str):
+    Prefactor of the covariance (see compute_cov).
+
+    p1d_weights  (array-like):
+    Weights associated with p1d pixels for all subforest, used in the calculation of covariance.
+
+    p1d_groups (array-like):
+    Individual p1d pixels grouped in the same wavenumber binning for all subforest
+
+    bootid (array-like):
+    Sub-forest indices of each resample, None for an empty redshift bin.
+
+    Return
+    ------
+    mean_cov, std_cov (array-like):
+    Mean and standard deviation over resamples of the covariance coefficients.
+    """
+    boot_cov = []
+    for boot_id in bootid:
+        if boot_id is None:
+            weights_boot, groups_boot = [], []
+        else:
+            weights_boot, groups_boot = p1d_weights[boot_id], p1d_groups[boot_id]
+        boot_cov.append(
+            compute_cov(nbins_k, weights_boot, groups_boot, normalization=normalization)
+        )
+    return np.nanmean(boot_cov, axis=0), np.nanstd(boot_cov, axis=0)
 
 
 def compute_average_bootstrap_z(
