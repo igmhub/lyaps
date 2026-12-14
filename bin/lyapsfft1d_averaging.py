@@ -288,6 +288,17 @@ def main(cmdargs):
     )
 
     parser.add_argument(
+        "--covariance-normalization",
+        type=str,
+        default="neff",
+        choices=["neff", "cochran"],
+        required=False,
+        help="Prefactor of the covariance and bootstrap covariance: "
+        "neff (n_eff - 1 correction, DESI DR1 estimator) or cochran (n - 1 correction, "
+        "linearised ratio estimator)",
+    )
+
+    parser.add_argument(
         "--cross-exposure",
         action="store_true",
         default=False,
@@ -398,6 +409,7 @@ def main(cmdargs):
         compute_bootstrap_average=args.bootstrap_average,
         number_bootstrap_average=args.nbootstrap_average,
         cross_exposure=args.cross_exposure,
+        covariance_normalization=args.covariance_normalization,
     )
 
 
