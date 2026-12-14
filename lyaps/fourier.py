@@ -34,6 +34,15 @@ _arguments_delta_to_report = [
     "mean_redshift",
 ]
 
+# Normalisation of the power spectrum (arXiv:2505.02904, Eq. 2.26):
+# - "mask": number of measured pixels (IVAR > 0) and R^2 averaged over the mask
+#   window around each mode; always used with zero padding.
+# - "picca": number of pixels of the chunk and R^2(k_m) (DR1).
+_available_power_normalisations = [
+    "mask",
+    "picca",
+]
+
 _available_grouping_methods = {
     "file",
     "redshift",
@@ -82,6 +91,7 @@ class FourierSpaceDelta(Delta):
         noise_random_generator="chunk",
         random_seed=None,
         zero_padding=False,
+        power_normalisation="mask",
     ):
 
         if noise_random_generator == "chunk":
@@ -109,7 +119,14 @@ class FourierSpaceDelta(Delta):
         delta_arguments.pop("pixel_step", None)
         delta_arguments.pop("number_masked_pixels", None)
 
-        if zero_padding:
+        if power_normalisation not in _available_power_normalisations:
+            raise ValueError(
+                f"The available power normalisations are "
+                f"{_available_power_normalisations}, {power_normalisation} was given"
+            )
+        mask_normalisation = zero_padding or power_normalisation == "mask"
+
+        if mask_normalisation:
             number_measured_pixels = np.sum(real_space_delta.ivar > 0)
         else:
             number_measured_pixels = None
@@ -172,6 +189,12 @@ class FourierSpaceDelta(Delta):
             pixelization_correction=pixelization_correction,
             correction_option=resolution_correction_option,
         )
+        if mask_normalisation:
+            # R^2 averaged over the mask window around each mode (Eq. 2.26).
+            # Equal to R^2(k_m) without masked pixels and padding.
+            resolution_correction = convolve_mask_window(
+                real_space_delta.ivar > 0, resolution_correction
+            )
 
         if "weight" in delta_arguments:
             fourier_weight = real_space_delta.weight
@@ -319,6 +342,23 @@ def transform(
         wavenumber = None
 
     return wavenumber, fourier_delta
+
+
+def convolve_mask_window(mask, resolution_correction):
+    # sum_o W_{m-o} R^2(k_o) / sum_o W_o, W = |FFT(mask)|^2, circular over the
+    # grid modes; R^2 given on the rfft modes (even in k).
+    number_pixels = mask.size
+    window = np.abs(np.fft.fft(mask)) ** 2
+    resolution_full = np.concatenate(
+        [
+            resolution_correction,
+            resolution_correction[1 : (number_pixels + 1) // 2][::-1],
+        ]
+    )
+    convolution = np.real(
+        np.fft.ifft(np.fft.fft(window) * np.fft.fft(resolution_full))
+    )
+    return convolution[: resolution_correction.size] / np.sum(window)
 
 
 def compute_noise_power_spectra(
@@ -551,6 +591,7 @@ def fourier_transform_one_delta_object(
     resolution_correction_option = fourrier_config_dict["resolution correction option"]
     noise_random_generator = fourrier_config_dict["noise random generator"]
     random_seed = fourrier_config_dict["random seed"]
+    power_normalisation = fourrier_config_dict["power normalisation"]
 
     return FourierSpaceDelta.from_real_space_delta(
         delta_object,
@@ -564,6 +605,7 @@ def fourier_transform_one_delta_object(
         noise_random_generator=noise_random_generator,
         random_seed=random_seed,
         zero_padding=zero_padding,
+        power_normalisation=power_normalisation,
     )
 
 
