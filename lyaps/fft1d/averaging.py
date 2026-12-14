@@ -267,6 +267,7 @@ def compute_mean_pk1d(
     compute_bootstrap_average=False,
     number_bootstrap_average=1000,
     number_worker=8,
+    covariance_normalization="neff",
 ):
     """Compute mean P1D in a set of given (z,k) bins, from individual chunks P1Ds.
 
@@ -323,6 +324,10 @@ def compute_mean_pk1d(
 
     number_worker: int
     Calculations of mean P1Ds and covariances are run parallel over redshift bins.
+
+    covariance_normalization: str
+    Prefactor of the covariance and bootstrap covariance, 'neff' (default)
+    or 'cochran' (see compute_cov).
 
     Return
     ------
@@ -523,6 +528,7 @@ def compute_mean_pk1d(
             number_bootstrap,
             number_bootstrap_average,
             cov_table,
+            covariance_normalization=covariance_normalization,
         )
 
     if output_snrfit is not None:
@@ -1041,6 +1047,7 @@ def compute_and_fill_covariance(
     number_bootstrap,
     number_bootstrap_average,
     cov_table,
+    covariance_normalization="neff",
 ):
     """Compute the covariance and bootstrap covariance and fill the corresponding
     cov_table variable
@@ -1077,6 +1084,9 @@ def compute_and_fill_covariance(
     cov_table (array-like):
     Covariance table to fill.
 
+    covariance_normalization: str
+    Prefactor of the covariance, 'neff' or 'cochran' (see compute_cov).
+
     Return
     ------
     None
@@ -1088,6 +1098,7 @@ def compute_and_fill_covariance(
         func = partial(
             compute_cov,
             nbins_k,
+            normalization=covariance_normalization,
         )
         if number_worker == 1:
             output_cov = [func(*p1d_group) for p1d_group in p1d_groups]
@@ -1131,6 +1142,7 @@ def compute_and_fill_covariance(
         func = partial(
             compute_cov,
             nbins_k,
+            normalization=covariance_normalization,
         )
         if number_worker == 1:
             output_cov = [func(*p) for p in p1d_groups_bootstrap]
@@ -1306,12 +1318,17 @@ def compute_cov(
     nbins_k,
     p1d_weights,
     p1d_groups,
+    normalization="neff",
 ):
     """Compute the covariance of a set of 1D power spectra.
     This is a new version of the covariance calculation.
     It needs that the input data are expressed on the same
     wavenumber grid. The calculation is then performed in
     an entire vectorized way.
+
+    The groups are centred on their weighted mean before the outer
+    products: differences between the mean P1D of the sub-forests then
+    enter only at second order, and the variance is never negative.
 
     Arguments
     ---------
@@ -1325,6 +1342,18 @@ def compute_cov(
     p1d_groups (array-like):
     Individual p1d pixels grouped in the same wavenumber binning for all subforest
 
+    normalization (str):
+    Prefactor of the centred sum C_mn = sum_s w_sm w_sn (P_sm - P_m)(P_sn - P_n):
+        'neff': 1 / (W_m W_n - sum_s w_sm w_sn), with W_m = sum_s w_sm:
+            on the diagonal, the scatter divided by n_eff - 1, with
+            n_eff = W_m^2 / sum_s w_sm^2. Estimator of DESI DR1
+            (arXiv:2505.09493, appendix A).
+        'cochran': n / (n - 1) / (W_m W_n), with n the number of sub-forests:
+            linearised variance of a ratio estimator (Cochran 1977;
+            Gatz & Smith 1995, Atmos. Environ. 29, 1185).
+        Both reduce to C_mn / (n (n - 1)) for unit weights and
+        sub-forests that all have modes in both bins.
+
     Return
     ------
     covariance_array (array-like):
@@ -1337,7 +1366,6 @@ def compute_cov(
     mean_pk_from_groups = np.nansum(p1d_weights * p1d_groups, axis=0) / np.nansum(
         p1d_weights, axis=0
     )
-    mean_pk_groups_product = np.outer(mean_pk_from_groups, mean_pk_from_groups)
 
     sum_p1d_weights = np.nansum(p1d_weights, axis=0)
     weights_sum_product = np.outer(sum_p1d_weights, sum_p1d_weights)
@@ -1345,7 +1373,7 @@ def compute_cov(
     # Sums over sub-forests of the outer products, as matrix products.
     # NaN entries are set to zero so that they are left out of the sums,
     # as np.nansum does.
-    weighted_groups = p1d_weights * p1d_groups
+    weighted_groups = p1d_weights * (p1d_groups - mean_pk_from_groups)
     weighted_groups = np.where(np.isnan(weighted_groups), 0.0, weighted_groups)
     p1d_groups_product_sum = weighted_groups.T @ weighted_groups
     finite_weights = np.where(np.isnan(p1d_weights), 0.0, p1d_weights)
@@ -1353,9 +1381,17 @@ def compute_cov(
 
     del p1d_groups, p1d_weights
 
-    covariance_matrix = ((weights_sum_product / weights_product_sum) - 1) ** (-1) * (
-        (p1d_groups_product_sum / weights_product_sum) - mean_pk_groups_product
-    )
+    if normalization == "neff":
+        prefactor = ((weights_sum_product / weights_product_sum) - 1) ** (-1)
+        covariance_matrix = prefactor * (p1d_groups_product_sum / weights_product_sum)
+    elif normalization == "cochran":
+        number_groups = len(finite_weights)
+        prefactor = np.divide(number_groups, number_groups - 1)
+        covariance_matrix = prefactor * (p1d_groups_product_sum / weights_sum_product)
+    else:
+        raise ValueError(
+            f"Unknown covariance normalization {normalization}: use 'neff' or 'cochran'"
+        )
 
     covariance_array = np.ravel(covariance_matrix)
 
@@ -1564,6 +1600,7 @@ def run_averaging(
     compute_bootstrap_average=False,
     number_bootstrap_average=1000,
     cross_exposure=False,
+    covariance_normalization="neff",
 ):
     """
     Read individual P1Ds from a set of fourier-delta files and compute P1D statistics.
@@ -1625,6 +1662,7 @@ def run_averaging(
         compute_bootstrap_average=compute_bootstrap_average,
         number_bootstrap_average=number_bootstrap_average,
         number_worker=ncpu,
+        covariance_normalization=covariance_normalization,
     )
 
     metadata_header = {
