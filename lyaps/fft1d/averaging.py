@@ -47,10 +47,12 @@ _fourier_columns_for_cross_exposure = [
 ]
 
 
-def fourier_delta_to_pk1d_table(fourier_delta):
+def fourier_delta_to_pk1d_table(fourier_delta, noise_estimator="pipeline"):
     """Columns of a picca Pk1D chunk, from a lyaps Fourier chunk.
 
-    Pk uses the pipeline noise, as picca's PK (noise estimate "pipeline").
+    Pk = (Pk_raw - noise) / cor_reso, with noise the pipeline noise power
+    (noise_estimator "pipeline", as picca's PK) or the power of DELTA_DIFF
+    ("diff").
     """
     power_spectrum_diff = fourier_delta.power_spectrum_diff
     if power_spectrum_diff is None:
@@ -62,7 +64,7 @@ def fourier_delta_to_pk1d_table(fourier_delta):
             "Pk_noise": fourier_delta.power_spectrum_noise,
             "Pk_diff": power_spectrum_diff,
             "cor_reso": fourier_delta.resolution_correction,
-            "Pk": fourier_delta.compute_power_spectrum(noise_estimator="pipeline"),
+            "Pk": fourier_delta.compute_power_spectrum(noise_estimator=noise_estimator),
         }
     )
 
@@ -74,6 +76,7 @@ def read_pk1d(
     zbins_snrcut=None,
     skymask_matrices=None,
     cross_exposure=False,
+    noise_estimator="pipeline",
 ):
     """Read Pk1D data from a single file.
 
@@ -103,6 +106,11 @@ def read_pk1d(
     If True, the chunks are single exposures, replaced by the cross-exposure
     estimator of each (LOS_ID, CHUNK_ID) group (see cross_exposure.py).
 
+    noise_estimator: str
+    Noise subtracted in Pk: 'pipeline' (pipeline noise power) or 'diff'
+    (power of DELTA_DIFF). Not used with cross_exposure, where the
+    cross-exposure estimator has no noise term.
+
     Return
     ------
     p1d_table: Table
@@ -116,6 +124,8 @@ def read_pk1d(
     z_array = []
     if skymask_matrices is not None:
         meanz_skymatrices = np.array([x[0] for x in skymask_matrices])
+    if cross_exposure and noise_estimator != "pipeline":
+        raise ValueError("noise_estimator 'diff' is not available with cross_exposure")
     with fitsio.FITS(filename, "r") as hdus:
         if cross_exposure:
             chunks = cross_exposure_chunks(
@@ -135,7 +145,10 @@ def read_pk1d(
                 ]
                 fourier_delta = FourierSpaceDelta.from_fitsio(hdu, columns=columns)
                 chunks.append(
-                    (fourier_delta_to_pk1d_table(fourier_delta), hdu.read_header())
+                    (
+                        fourier_delta_to_pk1d_table(fourier_delta, noise_estimator),
+                        hdu.read_header(),
+                    )
                 )
         for i, (chunk_table, chunk_header) in enumerate(chunks):
             if skymask_matrices is not None:
@@ -1645,6 +1658,7 @@ def run_averaging(
     number_bootstrap_average=1000,
     cross_exposure=False,
     covariance_normalization="neff",
+    noise_estimator="pipeline",
 ):
     """
     Read individual P1Ds from a set of fourier-delta files and compute P1D statistics.
@@ -1677,7 +1691,15 @@ def run_averaging(
         output_readpk1d = pool.starmap(
             read_pk1d,
             [
-                [f, kbin_edges, snrcut, zbins_snrcut, skymask_matrices, cross_exposure]
+                [
+                    f,
+                    kbin_edges,
+                    snrcut,
+                    zbins_snrcut,
+                    skymask_matrices,
+                    cross_exposure,
+                    noise_estimator,
+                ]
                 for f in files
             ],
         )
