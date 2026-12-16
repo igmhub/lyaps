@@ -315,6 +315,15 @@ def main(cmdargs):
         help="Single-exposure input: average the cross-exposure estimator of each chunk",
     )
 
+    parser.add_argument(
+        "--window",
+        action="store_true",
+        default=False,
+        required=False,
+        help="Compute the window matrix of the mean P1D (zero-padded chunks with "
+        "'power normalisation' mask), written in the HDUs WINDOW and WINDOW_K",
+    )
+
     args = parser.parse_args(cmdargs)
 
     if (args.weight_method != "no_weights") and (args.snr_cut_scheme is not None):
@@ -420,6 +429,7 @@ def main(cmdargs):
         cross_exposure=args.cross_exposure,
         noise_estimator=args.noise_estimator,
         covariance_normalization=args.covariance_normalization,
+        window=args.window,
     )
 
 

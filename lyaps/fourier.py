@@ -200,7 +200,10 @@ class FourierSpaceDelta(Delta):
             pixelization_correction=pixelization_correction,
             correction_option=resolution_correction_option,
         )
+        resolution_correction_raw = None
         if mask_normalisation:
+            # R^2(k_m), kept for the window matrix of the averaging.
+            resolution_correction_raw = resolution_correction
             # R^2 averaged over the weight window around each mode (Eq. 2.26).
             # Equal to R^2(k_m) without masked pixels and padding.
             resolution_correction = convolve_mask_window(
@@ -225,6 +228,7 @@ class FourierSpaceDelta(Delta):
             "power_spectrum_noise": power_spectrum_noise,
             "delta_diff": fourier_delta_diff,
             "resolution_correction": resolution_correction,
+            "resolution_correction_raw": resolution_correction_raw,
             "delta_weight": fourier_weight,
             "power_spectrum_weight": power_spectrum_weigth,
         }
