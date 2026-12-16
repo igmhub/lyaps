@@ -27,6 +27,13 @@ from scipy.stats import binned_statistic
 from lyaps.constants import ABSORBER_IGM, SPEED_LIGHT
 from lyaps.fft1d.cross_exposure import cross_exposure_chunks
 from lyaps.fft1d.utils import MEANPK_FITRANGE_SNR, fitfunc_variance_pk1d
+from lyaps.fft1d.window import (
+    _window_table_columns,
+    add_window_columns,
+    compute_window,
+    window_columns,
+    write_window,
+)
 from lyaps.fourier import FourierSpaceDelta
 from lyaps.utils import userprint
 
@@ -74,6 +81,7 @@ def read_pk1d(
     zbins_snrcut=None,
     skymask_matrices=None,
     cross_exposure=False,
+    window=False,
 ):
     """Read Pk1D data from a single file.
 
@@ -102,6 +110,10 @@ def read_pk1d(
     cross_exposure: bool
     If True, the chunks are single exposures, replaced by the cross-exposure
     estimator of each (LOS_ID, CHUNK_ID) group (see cross_exposure.py).
+
+    window: bool
+    If True, also reads the window matrix ingredients of each chunk (columns
+    window_weight, cor_reso_raw and n_fft, the FFT grid size).
 
     Return
     ------
@@ -133,10 +145,14 @@ def read_pk1d(
                 columns = [
                     c for c in _fourier_columns_for_averaging if c in hdu.get_colnames()
                 ]
+                if window:
+                    columns = columns + window_columns(hdu, filename)
                 fourier_delta = FourierSpaceDelta.from_fitsio(hdu, columns=columns)
-                chunks.append(
-                    (fourier_delta_to_pk1d_table(fourier_delta), hdu.read_header())
-                )
+                chunk_table = fourier_delta_to_pk1d_table(fourier_delta)
+                chunk_header = hdu.read_header()
+                if window:
+                    add_window_columns(chunk_table, fourier_delta, chunk_header)
+                chunks.append((chunk_table, chunk_header))
         for i, (chunk_table, chunk_header) in enumerate(chunks):
             if skymask_matrices is not None:
                 chunk_table["Pk_raw_skycorr"] = chunk_table["Pk_raw"]
@@ -268,6 +284,7 @@ def compute_mean_pk1d(
     number_bootstrap_average=1000,
     number_worker=8,
     covariance_normalization="neff",
+    window=False,
 ):
     """Compute mean P1D in a set of given (z,k) bins, from individual chunks P1Ds.
 
@@ -350,6 +367,7 @@ def compute_mean_pk1d(
         p1d_table_cols.remove("sub_forest_id")
 
     p1d_table_cols = [col for col in p1d_table_cols if "Delta_" not in col]
+    p1d_table_cols = [col for col in p1d_table_cols if col not in _window_table_columns]
 
     # Convert data into velocity units
     if velunits:
@@ -531,6 +549,15 @@ def compute_mean_pk1d(
             covariance_normalization=covariance_normalization,
         )
 
+    window_arrays = None
+    if window:
+        if apply_z_weights:
+            raise ValueError("The window matrix is not implemented with redshift weights.")
+        userprint("Computing window matrices")
+        window_arrays = compute_window(
+            p1d_table, weight_method, zbin_edges, kbin_edges, snrfit_table
+        )
+
     if output_snrfit is not None:
         np.savetxt(
             output_snrfit,
@@ -541,7 +568,7 @@ def compute_mean_pk1d(
             "z k a b standard_dev_points",
         )
 
-    return mean_p1d_table, metadata_table, cov_table
+    return mean_p1d_table, metadata_table, cov_table, window_arrays
 
 
 def fill_average_pk(
@@ -1645,6 +1672,7 @@ def run_averaging(
     number_bootstrap_average=1000,
     cross_exposure=False,
     covariance_normalization="neff",
+    window=False,
 ):
     """
     Read individual P1Ds from a set of fourier-delta files and compute P1D statistics.
@@ -1666,6 +1694,10 @@ def run_averaging(
     Other arguments are as defined
     in compute_mean_pk1d() or read_pk1d()
     """
+    if window and cross_exposure:
+        raise ValueError("The window matrix is not implemented with cross-exposure.")
+    if window and apply_z_weights:
+        raise ValueError("The window matrix is not implemented with redshift weights.")
     if os.path.exists(output_file) and not overwrite:
         raise RuntimeError("Output file already exists: " + output_file)
 
@@ -1677,7 +1709,15 @@ def run_averaging(
         output_readpk1d = pool.starmap(
             read_pk1d,
             [
-                [f, kbin_edges, snrcut, zbins_snrcut, skymask_matrices, cross_exposure]
+                [
+                    f,
+                    kbin_edges,
+                    snrcut,
+                    zbins_snrcut,
+                    skymask_matrices,
+                    cross_exposure,
+                    window,
+                ]
                 for f in files
             ],
         )
@@ -1690,7 +1730,7 @@ def run_averaging(
 
     userprint("Individual P1Ds read, now computing statistics.")
 
-    mean_p1d_table, metadata_table, cov_table = compute_mean_pk1d(
+    mean_p1d_table, metadata_table, cov_table, window_arrays = compute_mean_pk1d(
         p1d_table,
         z_array,
         zbin_edges,
@@ -1707,6 +1747,7 @@ def run_averaging(
         number_bootstrap_average=number_bootstrap_average,
         number_worker=ncpu,
         covariance_normalization=covariance_normalization,
+        window=window,
     )
 
     metadata_header = {
@@ -1720,6 +1761,7 @@ def run_averaging(
         metadata_table,
         metadata_header,
         cov_table,
+        window_arrays=window_arrays,
     )
 
 
@@ -1729,6 +1771,7 @@ def write_mean_pk1d(
     metadata_table,
     metadata_header,
     cov_table,
+    window_arrays=None,
 ):
     """
     Write a mean p1d file
@@ -1749,6 +1792,10 @@ def write_mean_pk1d(
 
     cov_table: Table
     Table containing the covariance of the mean p1d
+
+    window_arrays: tuple or None
+    (window, wavenumber) of compute_mean_pk1d, written in the HDUs WINDOW
+    (nbins_z, nbins_k, n) and WINDOW_K (nbins_z, n)
     """
     result = fitsio.FITS(output_file, "rw", clobber=True)
     result.write(mean_p1d_table.as_array())
@@ -1758,4 +1805,6 @@ def write_mean_pk1d(
     )
     if cov_table is not None:
         result.write(cov_table.as_array())
+    if window_arrays is not None:
+        write_window(result, window_arrays)
     result.close()
