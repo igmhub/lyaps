@@ -299,6 +299,15 @@ def main(cmdargs):
     )
 
     parser.add_argument(
+        "--noise-estimator",
+        type=str,
+        default="pipeline",
+        choices=["pipeline", "diff"],
+        required=False,
+        help="Noise subtracted in Pk: pipeline noise power, or power of DELTA_DIFF",
+    )
+
+    parser.add_argument(
         "--cross-exposure",
         action="store_true",
         default=False,
@@ -418,6 +427,7 @@ def main(cmdargs):
         compute_bootstrap_average=args.bootstrap_average,
         number_bootstrap_average=args.nbootstrap_average,
         cross_exposure=args.cross_exposure,
+        noise_estimator=args.noise_estimator,
         covariance_normalization=args.covariance_normalization,
         window=args.window,
     )
