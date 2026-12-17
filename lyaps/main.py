@@ -8,7 +8,7 @@ from functools import partial
 import numpy as np
 
 from lyaps.config import Config
-from lyaps.deltas import treat_one_delta_object
+from lyaps.deltas import apply_common_exposure_mask, treat_one_delta_object
 from lyaps.fourier import fourier_transform_one_delta_object, group_fourier_chunks
 from lyaps.io import (
     read_delta_file,
@@ -78,6 +78,8 @@ def process_all_separated_steps(config):
     )
 
     log.info(f"Read {len(deltas)} delta objects.")
+
+    apply_common_exposure_mask(deltas, delta_config_dict, fourier_config_dict)
 
     log.info("Treating delta objects to create chunks and fourier transform them.")
 
@@ -262,6 +264,7 @@ def compute_fourier_chunks_one_file(
         delta_type="real",
         delta_format=general_config_dict["delta format"],
     )
+    apply_common_exposure_mask(deltas, delta_config_dict, fourier_config_dict)
 
     chunk_list = []
     for delta_object in deltas:

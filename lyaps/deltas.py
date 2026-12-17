@@ -1,4 +1,5 @@
 import copy
+import functools
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -701,6 +702,52 @@ def create_deltas_from_split(
         splitted_delta_array.append(splitted_delta)
 
     return splitted_delta_array
+
+
+def apply_common_exposure_mask(delta_objects, delta_config_dict, fourier_config_dict):
+    """Common mask of the single exposures of each forest.
+
+    Only with the power normalised by the pixel weights (zero padding or
+    'power normalisation' mask); nothing is done with the picca normalisation.
+    A pixel is kept only if all the deltas with the same LOS_ID (the exposures
+    of one forest) measure it, i.e. have it with IVAR > 0. Elsewhere IVAR and
+    the file weight (if read) are set to 0, so that the ivar, mask and file
+    weights of the exposures share their zeros. The cross-exposure power then
+    comes from the same pixels as its normalisation, and the exposures share
+    the window matrix. Forests with one delta (coadds) are unchanged.
+    """
+    if not (
+        delta_config_dict["zero padding"]
+        or fourier_config_dict["power normalisation"] == "mask"
+    ):
+        return
+
+    exposures_per_forest = {}
+    for delta_object in delta_objects:
+        exposures_per_forest.setdefault(
+            int(delta_object.metadata["LOS_ID"]), []
+        ).append(delta_object)
+
+    for exposures in exposures_per_forest.values():
+        if len(exposures) < 2:
+            continue
+        # Pixel index on the common wavelength grid
+        binning, pixel_step = exposures[0].binning, exposures[0].pixel_step
+        if binning == "linear":
+            pixel_index = [np.rint(e.wavelength / pixel_step) for e in exposures]
+        else:
+            pixel_index = [
+                np.rint(np.log10(e.wavelength) / pixel_step) for e in exposures
+            ]
+        measured_in_all = functools.reduce(
+            np.intersect1d,
+            [index[e.ivar > 0] for index, e in zip(pixel_index, exposures)],
+        )
+        for index, exposure in zip(pixel_index, exposures):
+            masked = ~np.isin(index, measured_in_all)
+            exposure.ivar = np.where(masked, 0.0, exposure.ivar)
+            if getattr(exposure, "weight", None) is not None:
+                exposure.weight = np.where(masked, 0.0, exposure.weight)
 
 
 def treat_one_delta_object(
