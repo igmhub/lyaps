@@ -8,6 +8,8 @@ same length gives one chunk, averaged over the pairs of different exposures.
 import numpy as np
 from astropy.table import Table
 
+from lyaps.fft1d.window import add_window_columns
+
 
 def compute_pk_cross_exposure(fourier_deltas, fourier_deltas_2):
     """Mean over the pairs i != j of Re(fourier_deltas[i] fourier_deltas_2[j]*)."""
@@ -23,13 +25,19 @@ def compute_pk_cross_exposure(fourier_deltas, fourier_deltas_2):
     return power_spectrum / (number_exposures * (number_exposures - 1))
 
 
-def cross_exposure_chunks(fourier_chunks):
+def cross_exposure_chunks(fourier_chunks, window=False):
     """Cross-exposure chunks of one file.
 
     Arguments
     ---------
     fourier_chunks: list of FourierSpaceDelta
     Chunks of one fourier-delta file, one per exposure, read with DELTA_NOISE.
+
+    window: bool
+    If True, adds the window matrix columns (window.add_window_columns), with
+    window_weight the mean of the exposures' POWER_SPECTRUM_WEIGHT (identical
+    with the common exposure mask and mask weights) and cor_reso_raw the mean
+    over the pairs i != j of R_i R_j.
 
     Return
     ------
@@ -73,5 +81,16 @@ def cross_exposure_chunks(fourier_chunks):
             "MEANSNR": np.sqrt(len(chunks))
             * np.mean([chunk.metadata["MEANSNR"] for chunk in chunks]),
         }
+        if window:
+            add_window_columns(chunk_table, chunks[0], chunks[0].metadata)
+            chunk_table["window_weight"] = np.mean(
+                [chunk.power_spectrum_weight for chunk in chunks], axis=0
+            )
+            resolution_raw = np.sqrt(
+                [chunk.resolution_correction_raw for chunk in chunks]
+            )
+            chunk_table["cor_reso_raw"] = compute_pk_cross_exposure(
+                resolution_raw, resolution_raw
+            )
         output.append((chunk_table, chunk_header))
     return output
