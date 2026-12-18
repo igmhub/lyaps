@@ -30,6 +30,7 @@ logging levels, then `[fft1d]` with the same options as below.
 | `desi_dr1_full.ini` | Fourier step and mean P1D, `processing mode = file` |
 | `desi_dr1_lyaps_fourier.ini` | Fourier step only, `processing mode = slurm` |
 | `desi_dr1_fft1d_averaging.ini` | mean P1D alone (`lyaps-fft1d`) |
+| `desi_dr1_bookkeeping.ini` | picca deltas and lyaps run of the DR1 variant (`lyaps-bookkeeping`, [Bookkeeping](bookkeeping.md)) |
 | `explanatory.ini` | every option explained (below) |
 
 ## All options

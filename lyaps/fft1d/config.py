@@ -53,7 +53,7 @@ class Config(LyapsConfig):
         },
         "fft1d": default_config["fft1d"],
     }
-    output_folders = ["Log"]
+    output_folders = []
     config_file_name = ".config_fft1d.ini"
 
     def validate(self):
