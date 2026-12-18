@@ -53,5 +53,7 @@ and mean P1D files with `test/data/reference`. After an intended change of the
 outputs, rewrite the reference with:
 
 ```bash
-LYAPS_UPDATE_REFERENCE=1 pytest
+pytest --basetemp=/tmp/lyaps_test
+rm -r test/data/reference && mkdir test/data/reference
+cp -r /tmp/lyaps_test/test_lyaps_dr1_files0/output/{FourierDelta,mean_*.fits.gz} test/data/reference/
 ```
