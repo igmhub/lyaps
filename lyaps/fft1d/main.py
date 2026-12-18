@@ -1,10 +1,12 @@
 """Runs fft1d: mean P1D of the fourier-delta files of a lyaps run.
 
 process_all(config): fft1d alone, from its configuration ([general] and [fft1d]).
+main: command line lyaps-fft1d <configuration file>, calls process_all.
 run_fft1d: the [fft1d] options to run_averaging; also called by lyaps.main
 after the Fourier step ('run fft1d' in [general]).
 """
 
+import argparse
 import glob
 import logging
 import os
@@ -273,3 +275,18 @@ def run_averaging(
         cov_table,
         window_arrays=window_arrays,
     )
+
+
+def main(cmdargs=None):
+    """Command line: lyaps-fft1d <configuration file>."""
+    parser = argparse.ArgumentParser(
+        description="Compute the averaged 1D power spectrum (fft1d)",
+    )
+    parser.add_argument(
+        "config",
+        type=str,
+        help="fft1d configuration file: sections [general] (in dir, out dir, "
+        "overwrite, ...) and [fft1d] (the [fft1d] section of a lyaps configuration)",
+    )
+    args = parser.parse_args(cmdargs)
+    process_all(args.config)

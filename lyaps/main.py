@@ -1,3 +1,4 @@
+import argparse
 import glob
 import itertools
 import logging
@@ -301,3 +302,19 @@ def compute_fourier_chunks_one_file(
             overwrite,
         )
     return len(chunk_list)
+
+
+def main(cmdargs=None):
+    """Command line: lyaps <configuration file>."""
+    parser = argparse.ArgumentParser(
+        description="Fourier chunks of the Lyman-alpha forest deltas, and the "
+        "mean P1D with 'run fft1d'",
+    )
+    parser.add_argument(
+        "config",
+        type=str,
+        help="lyaps configuration file: sections [general], [delta], [fourier] "
+        "and [fft1d] (see lyaps/example/explanatory.ini)",
+    )
+    args = parser.parse_args(cmdargs)
+    process_all(args.config)

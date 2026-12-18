@@ -31,20 +31,16 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["ruff"]
+dev = ["ruff", "pytest"]
+
+[project.scripts]
+lyaps = "lyaps.main:main"
+lyaps-fft1d = "lyaps.fft1d.main:main"
 
 [project.urls]
 Homepage = "https://github.com/igmhub/lyaps"
 Repository = "https://github.com/igmhub/lyaps"
 Issues = "https://github.com/igmhub/lyaps/issues"
-
-[tool.setuptools]
-# Command-line scripts installed on the PATH. bin/lyaps_fourier.py and
-# bin/lyapsfft1d_cross_exposure.py are not listed: they import names that do
-# not exist in lyaps (picca-era API) and fail at start-up.
-script-files = [
-    "bin/lyapsfft1d_averaging.py",
-]
 
 [tool.setuptools.dynamic]
 version = {attr = "lyaps._version.__version__"}
@@ -52,6 +48,9 @@ version = {attr = "lyaps._version.__version__"}
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["lyaps*"]
+
+[tool.pytest.ini_options]
+testpaths = ["test"]
 
 [tool.ruff]
 line-length = 88
