@@ -32,6 +32,7 @@ accepted_general_options = [
     "delta format",
     "absorber igm",
     "log",
+    "log dir",
     "logging level console",
     "logging level file",
     "num processors",
@@ -438,7 +439,7 @@ class Config:
     accepted_options = accepted_options
     mandatory_options = mandatory_options
     default_config = default_config
-    output_folders = ["FourierDelta", "Log"]
+    output_folders = ["FourierDelta"]
     config_file_name = ".config.ini"
 
     def __init__(self, filename, setup_run=True):
@@ -555,11 +556,16 @@ class Config:
     def __make_output_folders(self):
         for folder in self.output_folders:
             os.makedirs(os.path.join(self.out_dir, folder), exist_ok=True)
+        os.makedirs(self.log_dir, exist_ok=True)
 
     def __setup_io(self):
         self.in_dir = self.config["general"].getstr("in dir")
         self.out_dir = self.config["general"].getstr("out dir")
         self.overwrite = self.config["general"].getboolean("overwrite")
+        # Log folder: out dir/Log by default.
+        self.log_dir = self.config["general"].getstr("log dir")
+        if self.log_dir is None:
+            self.log_dir = os.path.join(self.out_dir, "Log")
         self.number_tasks = 1
         self.task_index = 0
         if self.config["general"].getstr("processing mode") == "slurm":
@@ -588,8 +594,7 @@ class Config:
     def __setup_logging(self):
 
         logging_file_name = os.path.join(
-            self.out_dir,
-            "Log",
+            self.log_dir,
             self.config["general"].getstr("log"),
         )
         if self.number_tasks > 1:

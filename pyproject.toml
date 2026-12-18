@@ -37,6 +37,7 @@ dev = ["ruff", "pytest"]
 [project.scripts]
 lyaps = "lyaps.main:main"
 lyaps-fft1d = "lyaps.fft1d.main:main"
+lyaps-bookkeeping = "lyaps.bookkeeping:main"
 
 [project.urls]
 Homepage = "https://github.com/igmhub/lyaps"

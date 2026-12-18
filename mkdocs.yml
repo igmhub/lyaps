@@ -71,6 +71,7 @@ nav:
   - Configuration: configuration.md
   - Processing modes and formats: modes.md
   - Output files: outputs.md
+  - Bookkeeping: bookkeeping.md
   - API reference:
       - Overview: api/index.md
       - "lyaps": api/lyaps.md
