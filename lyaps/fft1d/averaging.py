@@ -7,7 +7,6 @@ matrix. The chunks are read with io.read_pk1d; main.run_averaging runs it all.
 
 import logging
 from functools import partial
-from multiprocessing import Pool
 
 import numpy as np
 from astropy.table import Table
@@ -18,6 +17,7 @@ from lyaps.fft1d.covariance import (
     compute_covariance_table,
     initialize_covariance_table,
 )
+from lyaps.fft1d.parallel import run_per_redshift_bin
 from lyaps.fft1d.utils import (
     MEANPK_FITRANGE_SNR,
     fit_variance_snr,
@@ -187,11 +187,8 @@ def compute_mean_pk1d(
 
     logging.getLogger("log").info("Computing average p1d")
     # Main loop 1) z bins
-    params_pool = [[izbin] for izbin, _ in enumerate(zbin_edges[:-1])]
-
     func = partial(
         compute_average_pk_redshift,
-        p1d_table,
         p1d_table_cols,
         weight_method,
         apply_z_weights,
@@ -203,11 +200,7 @@ def compute_mean_pk1d(
         nbins_k,
         kbin_edges,
     )
-    if number_worker == 1:
-        output_mean = [func(p[0]) for p in params_pool]
-    else:
-        with Pool(number_worker) as pool:
-            output_mean = pool.starmap(func, params_pool)
+    output_mean = run_per_redshift_bin(number_worker, func, p1d_table, nbins_z)
 
     fill_average_pk(
         nbins_z,
@@ -372,8 +365,16 @@ def binned_mean_std(index, values, nbins):
     return mean, standard_dev
 
 
+def redshift_range(izbin, apply_z_weights, nbins_z, zbin_edges, zbin_centers):
+    """Redshift range (exclusive bounds) of the chunks of redshift bin izbin."""
+    if apply_z_weights and izbin not in (0, nbins_z - 1):
+        # Chunks contribute to their two nearest bins. First and last bin:
+        # in order to avoid edge effects, use only chunks within the bin
+        return zbin_centers[izbin - 1], zbin_centers[izbin + 1]
+    return zbin_edges[izbin], zbin_edges[izbin + 1]
+
+
 def compute_average_pk_redshift(
-    p1d_table,
     p1d_table_cols,
     weight_method,
     apply_z_weights,
@@ -384,6 +385,7 @@ def compute_average_pk_redshift(
     n_chunks,
     nbins_k,
     kbin_edges,
+    p1d_table,
     izbin,
 ):
     """Compute the average P1D table for the given redshift and k bins.
@@ -396,9 +398,6 @@ def compute_average_pk_redshift(
 
     Arguments
     ---------
-    p1d_table: numpy ndarray,
-    Table containing the data to be averaged.
-
     p1d_table_cols: List of str,
     Column names in the input table to be averaged.
 
@@ -428,6 +427,9 @@ def compute_average_pk_redshift(
 
     kbin_edges: numpy ndarray,
     Edges of the k bins.
+
+    p1d_table: astropy Table,
+    Table containing the data to be averaged.
 
     izbin: int,
     Index of the current redshift bin.
@@ -499,14 +501,9 @@ def compute_average_pk_redshift(
         if not np.allclose(delta_z, delta_z[0], atol=1.0e-3):
             raise ValueError("z bins should have equal widths with apply_z_weights.")
         delta_z = delta_z[0]
-        if izbin in (0, nbins_z - 1):
-            # First and last bin: in order to avoid edge effects,
-            #    use only chunks within the bin
-            z_low, z_high = zbin_edges[izbin], zbin_edges[izbin + 1]
-        else:
-            z_low, z_high = zbin_centers[izbin - 1], zbin_centers[izbin + 1]
-    else:
-        z_low, z_high = zbin_edges[izbin], zbin_edges[izbin + 1]
+    z_low, z_high = redshift_range(
+        izbin, apply_z_weights, nbins_z, zbin_edges, zbin_centers
+    )
     forest_z = np.asarray(p1d_table["forest_z"])
     select_z = (forest_z > z_low) & (forest_z < z_high)
 
@@ -700,20 +697,22 @@ def compute_average_pk_redshift(
     else:
         raise ValueError("Option for 'weight_method' argument not found")
 
-    # Minimum, maximum and median over all the modes of each bin
-    if not nomedians:
-        order = np.argsort(k_index, kind="stable")
-        bounds = np.concatenate([[0], np.cumsum(n_array)])
+    # Minimum, maximum and median over all the modes of each bin: modes
+    # sorted by k bin (stable, so in their order within a bin), bin ikbin
+    # = values[bounds[ikbin] : bounds[ikbin + 1]]
+    order = np.argsort(k_index, kind="stable")
+    bounds = np.concatenate([[0], np.cumsum(n_array)])
+    nonempty = n_array > 0
     for icol, col in enumerate(p1d_table_cols):
-        values = np.asarray(p1d_table[col])[modes]
+        values = np.asarray(p1d_table[col])[modes][order]
         minimum = np.full(nbins_k, np.inf)
         maximum = np.full(nbins_k, -np.inf)
-        np.minimum.at(minimum, k_index, values)
-        np.maximum.at(maximum, k_index, values)
+        if np.any(nonempty):
+            minimum[nonempty] = np.minimum.reduceat(values, bounds[:-1][nonempty])
+            maximum[nonempty] = np.maximum.reduceat(values, bounds[:-1][nonempty])
         min_array[icol][computed] = minimum[computed]
         max_array[icol][computed] = maximum[computed]
         if not nomedians:
-            values = values[order]
             for ikbin in np.flatnonzero(computed):
                 median_array[icol][ikbin] = np.median(
                     values[bounds[ikbin] : bounds[ikbin + 1]]

@@ -3,12 +3,12 @@ covariance and bootstrap of the average P1D."""
 
 import logging
 from functools import partial
-from multiprocessing import Pool
 
 import numpy as np
 from astropy.stats import bootstrap
 from astropy.table import Table
 
+from lyaps.fft1d.parallel import run_covariances, run_in_blocks
 from lyaps.fft1d.utils import (
     cov_table_regular_slice,
     inverse_variance_snr,
@@ -76,12 +76,13 @@ def initialize_covariance_table(
                     nbins_z * nbins_k * nbins_k
                 )
 
-            k_index = np.full(len(p1d_table["k"]), -1, dtype=int)
-            for ikbin, _ in enumerate(kbin_edges[:-1]):  # First loop 1) k bins
-                select = (p1d_table["k"] < kbin_edges[ikbin + 1]) & (
-                    p1d_table["k"] > kbin_edges[ikbin]
-                )  # select a specific k bin
-                k_index[select] = ikbin
+            # k bin of each mode, -1 outside the bins. Strict inequalities
+            # at both k edges: a mode on an edge belongs to no bin.
+            k = np.asarray(p1d_table["k"])
+            k_index = np.searchsorted(kbin_edges, k, side="right") - 1
+            in_bins = (k_index >= 0) & (k_index < nbins_k)
+            in_bins[in_bins] &= k[in_bins] > kbin_edges[k_index[in_bins]]
+            k_index[~in_bins] = -1
     else:
         cov_table = None
     return cov_table, k_index, compute_covariance, compute_bootstrap
@@ -224,80 +225,71 @@ def compute_and_fill_covariance(
     None
     """
 
-    if compute_covariance:
-        logging.getLogger("log").info("Computation of covariance matrix")
-
-        func = partial(
-            compute_cov,
-            nbins_k,
-            normalization=covariance_normalization,
-        )
-        if number_worker == 1:
-            output_cov = [func(*p1d_group) for p1d_group in p1d_groups]
-        else:
-            with Pool(number_worker) as pool:
-                output_cov = pool.starmap(func, p1d_groups)
-
-        for izbin in range(nbins_z):
-            covariance_array = output_cov[izbin]
-            index_cov = cov_table_regular_slice(izbin, nbins_k)
-            cov_table["covariance"][index_cov[0] : index_cov[1]] = covariance_array
-
     if compute_bootstrap:
-        logging.getLogger("log").info("Computing covariance matrix with bootstrap method")
-        # Resampled sub-forest indices only: the resampled groups are built
-        # one at a time in compute_bootstrap_cov_z.
-        params_bootstrap = []
+        # Sub-forest indices of each resample, None for an empty redshift bin
+        boot_ids = []
         for izbin in range(nbins_z):
             number_sub_forests = len(p1d_groups[izbin][0])
             if number_sub_forests > 0:
-                bootid = np.array(
-                    bootstrap(np.arange(number_sub_forests), number_bootstrap)
-                ).astype(int)
+                boot_ids.append(
+                    np.array(
+                        bootstrap(np.arange(number_sub_forests), number_bootstrap)
+                    ).astype(int)
+                )
             else:
-                bootid = np.full(number_bootstrap, None)
-            params_bootstrap.append([p1d_groups[izbin][0], p1d_groups[izbin][1], bootid])
+                boot_ids.append(np.full(number_bootstrap, None))
 
-        func = partial(compute_bootstrap_cov_z, nbins_k, covariance_normalization)
-        if number_worker == 1:
-            output_boot = [func(*p) for p in params_bootstrap]
-        else:
-            with Pool(number_worker) as pool:
-                output_boot = pool.starmap(func, params_bootstrap)
+    if compute_covariance:
+        logging.getLogger("log").info("Computation of covariance matrix")
+    if compute_bootstrap:
+        logging.getLogger("log").info("Computing covariance matrix with bootstrap method")
+    output_cov, boot_cov = run_covariances(
+        number_worker,
+        p1d_groups,
+        (
+            partial(compute_cov, nbins_k, normalization=covariance_normalization)
+            if compute_covariance
+            else None
+        ),
+        (
+            partial(
+                compute_resample_cov,
+                nbins_k=nbins_k,
+                normalization=covariance_normalization,
+            )
+            if compute_bootstrap
+            else None
+        ),
+        boot_ids if compute_bootstrap else None,
+    )
 
-        for izbin in range(nbins_z):
-            index_cov = cov_table_regular_slice(izbin, nbins_k)
-            cov_table["boot_covariance"][index_cov[0] : index_cov[1]] = output_boot[
-                izbin
-            ][0]
+    for izbin in range(nbins_z):
+        index_cov = cov_table_regular_slice(izbin, nbins_k)
+        if compute_covariance:
+            cov_table["covariance"][index_cov[0] : index_cov[1]] = output_cov[izbin]
+        if compute_bootstrap:
+            cov_table["boot_covariance"][index_cov[0] : index_cov[1]] = np.nanmean(
+                boot_cov[izbin], axis=0
+            )
             cov_table["error_boot_covariance"][index_cov[0] : index_cov[1]] = (
-                output_boot[izbin][1]
+                np.nanstd(boot_cov[izbin], axis=0)
             )
 
     if compute_bootstrap_average:
         logging.getLogger("log").info("Computing covariance matrix with bootstrap on the average P1D")
         for izbin in range(nbins_z):
-            p1d_groups_z = p1d_groups[izbin]
-
-            if len(p1d_groups_z[0]) == 0:
+            p1d_weights_z, p1d_groups_z = p1d_groups[izbin]
+            if len(p1d_weights_z) == 0:
                 boot_average_cov = np.full(nbins_k * nbins_k, np.nan)
             else:
                 boot_id_average = np.array(
-                    bootstrap(np.arange(len(p1d_groups_z[0])), number_bootstrap_average)
+                    bootstrap(np.arange(len(p1d_weights_z)), number_bootstrap_average)
                 ).astype(int)
-
-                func = partial(
-                    compute_average_bootstrap_z,
-                    p1d_groups[izbin][0],
-                    p1d_groups[izbin][1],
+                boot_average_pk = compute_average_bootstrap_z(
+                    p1d_weights_z, p1d_groups_z, boot_id_average
                 )
-                if number_worker == 1:
-                    boot_average_pk = [func(boot_id) for boot_id in boot_id_average]
-                else:
-                    with Pool(number_worker) as pool:
-                        boot_average_pk = pool.map(func, boot_id_average)
-
-                boot_average_cov = np.cov(np.transpose(np.array(boot_average_pk)))
+                del boot_id_average
+                boot_average_cov = np.cov(np.transpose(boot_average_pk))
                 boot_average_cov = np.ravel(boot_average_cov)
 
             index_cov = cov_table_regular_slice(izbin, nbins_k)
@@ -306,75 +298,97 @@ def compute_and_fill_covariance(
             ] = boot_average_cov
 
 
-def compute_bootstrap_cov_z(
-    nbins_k,
-    normalization,
-    p1d_weights,
-    p1d_groups,
-    bootid,
-):
-    """Mean and standard deviation of the covariance over bootstrap resamples
-    of the sub-forests of one redshift bin, one resample at a time.
+def compute_resample_cov(p1d_weights, p1d_groups, boot_id, nbins_k, normalization):
+    """Covariance of one bootstrap resample of the sub-forests of a redshift bin.
 
     Arguments
     ---------
-    nbins_k (int):
-    Number of k bins.
+    p1d_weights, p1d_groups (array-like):
+    Weights and grouped P1D of the sub-forests (see compute_p1d_groups).
 
-    normalization (str):
-    Prefactor of the covariance (see compute_cov).
+    boot_id (array-like or None):
+    Sub-forest indices of the resample, None for an empty redshift bin.
 
-    p1d_weights  (array-like):
-    Weights associated with p1d pixels for all subforest, used in the calculation of covariance.
-
-    p1d_groups (array-like):
-    Individual p1d pixels grouped in the same wavenumber binning for all subforest
-
-    bootid (array-like):
-    Sub-forest indices of each resample, None for an empty redshift bin.
+    nbins_k (int), normalization (str):
+    See compute_cov.
 
     Return
     ------
-    mean_cov, std_cov (array-like):
-    Mean and standard deviation over resamples of the covariance coefficients.
+    covariance (array-like):
+    Covariance coefficients of the resample (compute_cov).
     """
-    boot_cov = []
-    for boot_id in bootid:
-        if boot_id is None:
-            weights_boot, groups_boot = [], []
-        else:
-            weights_boot, groups_boot = p1d_weights[boot_id], p1d_groups[boot_id]
-        boot_cov.append(
-            compute_cov(nbins_k, weights_boot, groups_boot, normalization=normalization)
-        )
-    return np.nanmean(boot_cov, axis=0), np.nanstd(boot_cov, axis=0)
+    if boot_id is None:
+        weights_boot, groups_boot = [], []
+    else:
+        weights_boot, groups_boot = p1d_weights[boot_id], p1d_groups[boot_id]
+    return compute_cov(nbins_k, weights_boot, groups_boot, normalization=normalization)
 
 
-def compute_average_bootstrap_z(
-    p1d_weights,
-    p1d_groups,
-    boot_id,
-):
-    """Compute the average P1D using bootstrap method.
+def compute_average_bootstrap_z(p1d_weights, p1d_groups, boot_ids):
+    """Average P1D of each bootstrap resample of the sub-forests of a redshift bin.
+
+    NaN weights or products are left out (as np.nansum). The resamples are
+    computed by blocks (run_in_blocks), see average_pk_resamples.
 
     Arguments
     ---------
     p1d_weights  (array-like):
-    Weights associated with p1d pixels for all subforest, used in the calculation of covariance.
+    Weights of the grouped P1D of each sub-forest (number of sub-forests x k bins).
 
     p1d_groups (array-like):
-    Individual p1d pixels grouped in the same wavenumber binning for all subforest
+    P1D of each sub-forest grouped in the wavenumber bins.
+
+    boot_ids (array-like):
+    Sub-forest indices of each resample (number of resamples x number of sub-forests).
 
     Return
     ------
-    (array-like):
-    Array of average P1D.
+    boot_average_pk (array-like):
+    Average P1D of each resample (number of resamples x k bins).
     """
-    weights_id = p1d_weights[boot_id, :]
-    group_id = p1d_groups[boot_id, :]
-    if np.nansum(weights_id) == 0.0:
-        return np.full(group_id.shape[-1], np.nan)
-    return np.nansum(weights_id * group_id, axis=0) / np.nansum(weights_id, axis=0)
+    weighted_groups = p1d_weights * p1d_groups
+    weighted_groups[np.isnan(weighted_groups)] = 0.0
+    weights = np.where(np.isnan(p1d_weights), 0.0, p1d_weights)
+    return run_in_blocks(
+        partial(average_pk_resamples, weights, weighted_groups), boot_ids, len(weights)
+    )
+
+
+def average_pk_resamples(weights, weighted_groups, boot_ids):
+    """Average P1D of bootstrap resamples of the sub-forests.
+
+    The average of resample r is sum_i c_ri w_i P_i / sum_i c_ri w_i, with
+    c_ri the number of times sub-forest i is drawn in resample r (a matrix
+    product). Equal to the weighted mean of the drawn sub-forests up to
+    rounding (the terms are summed in another order). The weights are
+    non-negative: a resample whose weights are all zero gets NaN.
+
+    Arguments
+    ---------
+    weights, weighted_groups (array-like):
+    w_i and w_i P_i of each sub-forest (number of sub-forests x k bins), no NaN.
+
+    boot_ids (array-like):
+    Sub-forest indices of each resample (number of resamples x number of sub-forests).
+
+    Return
+    ------
+    average_pk (array-like):
+    Average P1D of each resample (number of resamples x k bins).
+    """
+    number_sub_forests = len(weights)
+    # Draw counts c_ri: resample r's indices shifted to row r of the matrix
+    shifted_ids = boot_ids + number_sub_forests * np.arange(len(boot_ids))[:, None]
+    counts = np.bincount(
+        shifted_ids.ravel(), minlength=len(boot_ids) * number_sub_forests
+    ).reshape(len(boot_ids), number_sub_forests)
+    counts = counts.astype(float)
+    sum_weights = counts @ weights
+    sum_weighted_groups = counts @ weighted_groups
+    measured = ~np.all(sum_weights == 0.0, axis=1)
+    average_pk = np.full(sum_weights.shape, np.nan)
+    average_pk[measured] = sum_weighted_groups[measured] / sum_weights[measured]
+    return average_pk
 
 
 def compute_p1d_groups(
