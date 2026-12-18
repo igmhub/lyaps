@@ -1,0 +1,58 @@
+name: Bump version
+
+# Every push to main bumps the patch version (commit, no tag).
+# A commit message with [bump minor] or [bump major] bumps that part instead,
+# tags v<version> and creates the GitHub release; [no bump] skips the bump.
+# For a pull request, put the keyword in the merge commit message.
+# Pushes made by this workflow do not trigger workflows (GITHUB_TOKEN).
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - ".github/**"
+      - "docs/**"
+      - "mkdocs.yml"
+      - "requirements-docs.txt"
+      - "README.md"
+      - "CITATION.cff"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: bump-version
+  cancel-in-progress: false
+
+jobs:
+  bump:
+    if: ${{ !contains(github.event.head_commit.message, '[no bump]') }}
+    runs-on: ubuntu-latest
+    steps:
+      # Latest main, so that queued runs bump on top of each other.
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install bump-my-version
+      - name: Bump, commit, tag and push
+        env:
+          MESSAGE: ${{ github.event.head_commit.message }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if [[ "$MESSAGE" == *"[bump major]"* ]]; then part=major
+          elif [[ "$MESSAGE" == *"[bump minor]"* ]]; then part=minor
+          else part=patch
+          fi
+          if [ "$part" = patch ]; then
+            bump-my-version bump patch --no-tag
+            git push origin HEAD:main
+          else
+            bump-my-version bump "$part" --tag
+            version="v$(bump-my-version show current_version)"
+            git push origin HEAD:main "$version"
+            gh release create "$version" --generate-notes
+          fi

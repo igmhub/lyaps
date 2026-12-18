@@ -24,27 +24,24 @@ classifiers = [
 ]
 dependencies = [
     "numpy>=2.0",
-    "scipy>=1.14",
+    # scipy 1.15 nnls misses the least-squares minimum (fit_snr weights)
+    "scipy>=1.14,!=1.15.*",
     "fitsio>=1.2.4",
     "astropy>=5.0",
     "matplotlib>=3.7",
 ]
 
 [project.optional-dependencies]
-dev = ["ruff"]
+dev = ["ruff", "pytest"]
+
+[project.scripts]
+lyaps = "lyaps.main:main"
+lyaps-fft1d = "lyaps.fft1d.main:main"
 
 [project.urls]
 Homepage = "https://github.com/igmhub/lyaps"
 Repository = "https://github.com/igmhub/lyaps"
 Issues = "https://github.com/igmhub/lyaps/issues"
-
-[tool.setuptools]
-# Command-line scripts installed on the PATH. bin/lyaps_fourier.py and
-# bin/lyapsfft1d_cross_exposure.py are not listed: they import names that do
-# not exist in lyaps (picca-era API) and fail at start-up.
-script-files = [
-    "bin/lyapsfft1d_averaging.py",
-]
 
 [tool.setuptools.dynamic]
 version = {attr = "lyaps._version.__version__"}
@@ -72,3 +69,14 @@ message = "Bump version: {current_version} → {new_version}"
 
 [[tool.bumpversion.files]]
 filename = "lyaps/_version.py"
+
+[[tool.bumpversion.files]]
+filename = "CITATION.cff"
+search = 'version: "{current_version}"'
+replace = 'version: "{new_version}"'
+
+[[tool.bumpversion.files]]
+filename = "CITATION.cff"
+search = "date-released: \\d{{4}}-\\d{{2}}-\\d{{2}}"
+replace = "date-released: {now:%Y-%m-%d}"
+regex = true

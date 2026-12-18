@@ -1,6 +1,7 @@
 # lyaps
 
 [![tests](https://github.com/igmhub/lyaps/actions/workflows/tests.yml/badge.svg)](https://github.com/igmhub/lyaps/actions/workflows/tests.yml)
+[![docs](https://github.com/igmhub/lyaps/actions/workflows/docs.yml/badge.svg)](https://igmhub.github.io/lyaps/)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 
 Python package for power spectrum calculation with Lyman-alpha forests.
@@ -30,36 +31,36 @@ pip install -e .
 
 ## Quick start
 
-```python
-from lyaps.main import process_all_separated_steps
+One configuration file per run; `lyaps/example/` holds the DESI DR1 ones
+(`explanatory.ini` explains every option). Set `in dir` and `out dir`, then:
 
-config = {
-    "general": {
-        "in dir": "/path/to/Delta",
-        "out dir": "/path/to/output",
-        "overwrite": True,
-        "reading mode": "file",
-        "num processors": 1,
-        "grouping output method": "redshift",
-    },
-    "delta": {
-        "wavelength weight definition": "ivar",
-        "fill masked pixels": True,
-        "split forest": False,
-        "zero padding": True,
-        "split in redshift": False,
-    },
-    "fourier": {"resolution correction method": "matrix"},
-}
-process_all_separated_steps(config)  # a dict, or the path to a .ini file
+```bash
+lyaps lyaps/example/desi_dr1_full.ini         # Fourier step + mean P1D
+
+# with Slurm: Fourier step in slurm mode, then the mean P1D alone
+srun -n 128 lyaps lyaps/example/desi_dr1_lyaps_fourier.ini
+lyaps-fft1d lyaps/example/desi_dr1_fft1d_averaging.ini
 ```
+
+From Python: `lyaps.main.process_all(config)`, with a file path or a dict.
+
+Documentation: <https://igmhub.github.io/lyaps/>
+
+## Tests
+
+```bash
+pip install -e ".[dev]"
+pytest
+```
+
+One end-to-end test on two small DESI DR1 delta files (`test/data`).
 
 ## Release
 
-```bash
-uvx bump-my-version bump patch   # or minor / major: commits + tags v<version>
-git push --follow-tags
-```
+Every push to `main` bumps the patch version (workflow `bumpversion.yml`). Put
+`[bump minor]` or `[bump major]` in the commit message (for a pull request, the
+merge commit message) to bump that part, tag `v<version>` and create the GitHub
+release; `[no bump]` skips the bump.
 
 ## Citation
 
