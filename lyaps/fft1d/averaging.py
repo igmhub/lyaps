@@ -142,10 +142,13 @@ def read_pk1d(
             chunks = cross_exposure_chunks(
                 [
                     FourierSpaceDelta.from_fitsio(
-                        hdu, columns=_fourier_columns_for_cross_exposure
+                        hdu,
+                        columns=_fourier_columns_for_cross_exposure
+                        + (window_columns(hdu, filename) if window else []),
                     )
                     for hdu in hdus[1:]
-                ]
+                ],
+                window=window,
             )
         else:
             chunks = []
@@ -1704,8 +1707,6 @@ def run_averaging(
     Other arguments are as defined
     in compute_mean_pk1d() or read_pk1d()
     """
-    if window and cross_exposure:
-        raise ValueError("The window matrix is not implemented with cross-exposure.")
     if window and apply_z_weights:
         raise ValueError("The window matrix is not implemented with redshift weights.")
     if os.path.exists(output_file) and not overwrite:
