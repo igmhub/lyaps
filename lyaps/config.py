@@ -3,8 +3,12 @@ import os
 from configparser import ConfigParser
 
 from lyaps.deltas import _available_weight_definition
+from lyaps.fft1d.averaging import _available_weight_methods
+from lyaps.fft1d.covariance import _available_covariance_normalizations
+from lyaps.fft1d.utils import _available_snr_cut_schemes
 from lyaps.fourier import (
     _available_grouping_methods,
+    _available_noise_estimators,
     _available_noise_random_generators,
     _available_power_normalisations,
     _available_resolution_correction,
@@ -32,6 +36,7 @@ accepted_general_options = [
     "logging level file",
     "num processors",
     "grouping output method",
+    "run fft1d",
 ]
 
 mandatory_general_options = [
@@ -85,16 +90,54 @@ accepted_fourier_options = [
 
 mandatory_fourier_options = []
 
+# Mean P1D of the Fourier chunks (lyaps.fft1d), the same section when fft1d runs
+# alone (lyaps.fft1d.config) or after the Fourier step ('run fft1d').
+accepted_fft1d_options = [
+    "output file",
+    "redshift edge min",
+    "redshift edge max",
+    "redshift edge step",
+    "wavenumber edge min",
+    "wavenumber edge max",
+    "wavenumber edge step",
+    "rebin factor",
+    "pixel size",
+    "weight method",
+    "redshift weights",
+    "snr fit output",
+    "snr cut scheme",
+    "snr cut",
+    "skymask file",
+    "skymask minimum wavelength",
+    "skymask maximum wavelength",
+    "skymask wavelength step",
+    "velocity units",
+    "medians",
+    "covariance",
+    "bootstrap",
+    "number bootstrap",
+    "bootstrap average",
+    "number bootstrap average",
+    "covariance normalization",
+    "noise estimator",
+    "cross exposure",
+    "window",
+]
+
+mandatory_fft1d_options = []
+
 accepted_options = {
     "general": accepted_general_options,
     "delta": accepted_delta_options,
     "fourier": accepted_fourier_options,
+    "fft1d": accepted_fft1d_options,
 }
 
 mandatory_options = {
     "general": mandatory_general_options,
     "delta": mandatory_delta_options,
     "fourier": mandatory_fourier_options,
+    "fft1d": mandatory_fft1d_options,
 }
 
 
@@ -109,6 +152,7 @@ default_config = {
         "logging level console": "DEBUG",
         "logging level file": "DEBUG",
         "num processors": 1,
+        "run fft1d": False,
     },
     "delta": {
         "redshift min split": 2.1,
@@ -131,6 +175,29 @@ default_config = {
         "white noise assumption": True,
         "rebin diff noise": False,
         "power normalisation": "mask",
+    },
+    "fft1d": {
+        "redshift edge min": 2.1,
+        "redshift edge max": 6.5,
+        "redshift edge step": 0.2,
+        "rebin factor": 1,
+        "pixel size": 0.8,
+        "weight method": "no_weights",
+        "redshift weights": False,
+        "skymask minimum wavelength": 3600.0,
+        "skymask maximum wavelength": 9824.0,
+        "skymask wavelength step": 0.8,
+        "velocity units": False,
+        "medians": True,
+        "covariance": False,
+        "bootstrap": False,
+        "number bootstrap": 20,
+        "bootstrap average": False,
+        "number bootstrap average": 1000,
+        "covariance normalization": "neff",
+        "noise estimator": "pipeline",
+        "cross exposure": False,
+        "window": False,
     },
 }
 
@@ -287,6 +354,73 @@ def validate_options(general_dict, delta_dict, fourier_dict):
             raise ConfigError(
                 "Option 'maximal masked pixels' cannot be set with 'zero padding' True."
             )
+    if general_dict["run fft1d"] and general_dict["processing mode"] == "slurm":
+        raise ConfigError(
+            "Option 'run fft1d' cannot be used with the processing mode slurm "
+            "(each task only has its own files): run fft1d alone afterwards."
+        )
+
+
+def validate_fft1d_options(fft1d_dict):
+    """Checks the [fft1d] option values and their combinations once per run,
+    before any file is read."""
+    check_value(fft1d_dict["weight method"], _available_weight_methods, "weight method")
+    check_value(
+        fft1d_dict["covariance normalization"],
+        _available_covariance_normalizations,
+        "covariance normalization",
+    )
+    check_value(
+        fft1d_dict["noise estimator"], _available_noise_estimators, "noise estimator"
+    )
+    if fft1d_dict["snr cut scheme"] is not None:
+        check_value(
+            fft1d_dict["snr cut scheme"], _available_snr_cut_schemes, "snr cut scheme"
+        )
+        if fft1d_dict["weight method"] != "no_weights":
+            raise ConfigError(
+                "Option 'snr cut scheme' cannot be used with a 'weight method' other "
+                "than no_weights: a redshift-dependent SNR quality cut with weights is "
+                "not tested and should bias the result."
+            )
+    if fft1d_dict["window"] and fft1d_dict["redshift weights"]:
+        raise ConfigError(
+            "Option 'window' cannot be used with 'redshift weights' True: the window "
+            "matrix is not implemented with redshift weights."
+        )
+    if fft1d_dict["cross exposure"] and fft1d_dict["noise estimator"] != "pipeline":
+        raise ConfigError(
+            "Option 'noise estimator' diff is not available with 'cross exposure' True."
+        )
+
+
+def setup_logging(logging_file_name, logging_level_file, logging_level_console):
+    """Sets up the 'log' logger of the package: a file and the console."""
+    log = logging.getLogger("log")
+    log.setLevel(logging.DEBUG)
+    # Remove the handlers of a previous Config, so lines are not repeated.
+    for handler in list(log.handlers):
+        log.removeHandler(handler)
+        handler.close()
+    filehandler = logging.FileHandler(
+        logging_file_name,
+        mode="a",
+    )
+    filehandler.setLevel(logging_level_file)
+    fileformatter = logging.Formatter(
+        "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
+    )
+    filehandler.setFormatter(fileformatter)
+    filehandler.propagate = False
+    log.addHandler(filehandler)
+
+    consolehandler = logging.StreamHandler()
+    consolehandler.setLevel(logging_level_console)
+    consoleformatter = logging.Formatter(
+        "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
+    )
+    consolehandler.setFormatter(consoleformatter)
+    log.addHandler(consolehandler)
 
 
 class Config:
@@ -295,7 +429,17 @@ class Config:
     With setup_run=True (default), it also prepares the run: creates the output
     folders, writes .config.ini and sets up the 'log' logger. With
     setup_run=False, it has no side effect; call setup_run() later if needed.
+
+    The class attributes define the configuration; lyaps.fft1d.config changes
+    them for fft1d alone.
     """
+
+    sections = ["general", "delta", "fourier", "fft1d"]
+    accepted_options = accepted_options
+    mandatory_options = mandatory_options
+    default_config = default_config
+    output_folders = ["FourierDelta", "Log"]
+    config_file_name = ".config.ini"
 
     def __init__(self, filename, setup_run=True):
 
@@ -309,7 +453,7 @@ class Config:
             },
         )
         self.config.optionxform = lambda option: option
-        self.config.read_dict(default_config)
+        self.config.read_dict(self.default_config)
 
         if type(filename) is dict:
             self.config.read_dict(filename)
@@ -325,18 +469,22 @@ class Config:
             )
 
         self.__parse_environ_variables()
-        self.__format_section("general")
-        self.__format_section("delta")
-        self.__format_section("fourier")
+        for section_name in self.sections:
+            self.__format_section(section_name)
+        self.validate()
+        self.__setup_io()
+        self.__check_logging_options()
+        if setup_run:
+            self.setup_run()
+
+    def validate(self):
+        """Checks the options once per run, before any file is read."""
         validate_options(
             self.dict_params("general"),
             self.dict_params("delta"),
             self.dict_params("fourier"),
         )
-        self.__setup_io()
-        self.__check_logging_options()
-        if setup_run:
-            self.setup_run()
+        validate_fft1d_options(self.dict_params("fft1d"))
 
     def setup_run(self):
         """Creates the output folders, writes .config.ini and sets up the
@@ -351,9 +499,9 @@ class Config:
         if section_name not in self.config:
             raise ConfigError(f"Missing section [{section_name}]")
         section = self.config[section_name]
-        check_options(section, accepted_options[section_name], section_name)
+        check_options(section, self.accepted_options[section_name], section_name)
         check_mandatory_options(
-            section, mandatory_options[section_name], section_name
+            section, self.mandatory_options[section_name], section_name
         )
         setattr(self, f"{section_name}_config", section)
 
@@ -387,16 +535,13 @@ class Config:
         if self.task_index != 0:
             # Several tasks share the output folder: only task 0 checks and
             # writes the configuration.
-            os.makedirs(os.path.join(self.out_dir, "FourierDelta"), exist_ok=True)
-            os.makedirs(os.path.join(self.out_dir, "Log"), exist_ok=True)
-        elif not os.path.exists(f"{self.out_dir}/.config.ini"):
+            self.__make_output_folders()
+        elif not os.path.exists(f"{self.out_dir}/{self.config_file_name}"):
             os.makedirs(self.out_dir, exist_ok=True)
-            os.makedirs(os.path.join(self.out_dir, "FourierDelta"), exist_ok=True)
-            os.makedirs(os.path.join(self.out_dir, "Log"), exist_ok=True)
+            self.__make_output_folders()
             self.write_config()
         elif self.overwrite:
-            os.makedirs(os.path.join(self.out_dir, "FourierDelta"), exist_ok=True)
-            os.makedirs(os.path.join(self.out_dir, "Log"), exist_ok=True)
+            self.__make_output_folders()
             self.write_config()
         else:
             raise ConfigError(
@@ -406,6 +551,10 @@ class Config:
                 "change the output path variable to point "
                 f"elsewhere. Folder: {self.out_dir}"
             )
+
+    def __make_output_folders(self):
+        for folder in self.output_folders:
+            os.makedirs(os.path.join(self.out_dir, folder), exist_ok=True)
 
     def __setup_io(self):
         self.in_dir = self.config["general"].getstr("in dir")
@@ -448,38 +597,16 @@ class Config:
             root, extension = os.path.splitext(logging_file_name)
             logging_file_name = f"{root}-task{self.task_index}{extension}"
 
-        log = logging.getLogger("log")
-        log.setLevel(logging.DEBUG)
-        # Remove the handlers of a previous Config, so lines are not repeated.
-        for handler in list(log.handlers):
-            log.removeHandler(handler)
-            handler.close()
-        filehandler = logging.FileHandler(
-            logging_file_name,
-            mode="a",
+        setup_logging(
+            logging_file_name, self.logging_level_file, self.logging_level_console
         )
-        filehandler.setLevel(self.logging_level_file)
-        fileformatter = logging.Formatter(
-            "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
-        )
-        filehandler.setFormatter(fileformatter)
-        filehandler.propagate = False
-        log.addHandler(filehandler)
-
-        consolehandler = logging.StreamHandler()
-        consolehandler.setLevel(self.logging_level_console)
-        consoleformatter = logging.Formatter(
-            "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
-        )
-        consolehandler.setFormatter(consoleformatter)
-        log.addHandler(consolehandler)
 
     def write_config(self):
         """This function writes the configuration options for later
-        usages. The file is saved under the name .config.ini and in
-        the self.out_dir folder
+        usages. The file is saved under the name config_file_name
+        (.config.ini) in the self.out_dir folder
         """
-        outname = f"{self.out_dir}/.config.ini"
+        outname = f"{self.out_dir}/{self.config_file_name}"
         if os.path.exists(outname):
             newname = f"{outname}.{os.path.getmtime(outname)}"
             os.rename(outname, newname)
@@ -488,7 +615,7 @@ class Config:
 
     def dict_params(self, section_name):
         dict_param = {}
-        for key in accepted_options[section_name]:
+        for key in self.accepted_options[section_name]:
             param = self.config[section_name].getparam(key)
             dict_param[key] = param
         return dict_param

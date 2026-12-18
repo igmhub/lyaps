@@ -9,6 +9,7 @@ import numpy as np
 
 from lyaps.config import Config
 from lyaps.deltas import apply_common_exposure_mask, treat_one_delta_object
+from lyaps.fft1d.main import run_fft1d
 from lyaps.fourier import fourier_transform_one_delta_object, group_fourier_chunks
 from lyaps.io import (
     read_delta_file,
@@ -28,6 +29,9 @@ def process_all(config_filename):
     file: each process reads, treats and writes one file at a time.
     slurm: as file, in each task of an srun launch; task i of n takes the files
         i, i + n, i + 2n, ... of the sorted list.
+
+    With 'run fft1d', the mean P1D of the Fourier chunks is then computed with
+    the [fft1d] section (lyaps.fft1d), in the output folder.
     """
     config = Config(config_filename)
     processing_mode = config.general_config.getstr("processing mode")
@@ -39,6 +43,16 @@ def process_all(config_filename):
         raise ValueError(
             f"Unsupported processing mode: {processing_mode}. "
             f"Supported modes are {_available_processing_mode}."
+        )
+
+    if config.general_config.getboolean("run fft1d"):
+        logging.getLogger("log").info("Computing the mean P1D (fft1d).")
+        run_fft1d(
+            os.path.join(config.out_dir, "FourierDelta"),
+            config.out_dir,
+            config.overwrite,
+            config.general_config.getint("num processors"),
+            config.dict_params("fft1d"),
         )
 
 
