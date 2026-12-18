@@ -24,7 +24,8 @@ classifiers = [
 ]
 dependencies = [
     "numpy>=2.0",
-    "scipy>=1.14",
+    # scipy 1.15 nnls misses the least-squares minimum (fit_snr weights)
+    "scipy>=1.14,!=1.15.*",
     "fitsio>=1.2.4",
     "astropy>=5.0",
     "matplotlib>=3.7",
@@ -48,9 +49,6 @@ version = {attr = "lyaps._version.__version__"}
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["lyaps*"]
-
-[tool.pytest.ini_options]
-testpaths = ["test"]
 
 [tool.ruff]
 line-length = 88
