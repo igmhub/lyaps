@@ -1,10 +1,12 @@
 """This module define several functions and variables used throughout the
 pk1d package"""
 
+import logging
+
 import numpy as np
+from scipy.optimize import nnls
 
 from lyaps.constants import ABSORBER_IGM
-from lyaps.utils import userprint
 
 DEFAULT_K_MIN_VEL = 0.000813
 DEFAULT_K_BIN_VEL = 0.0005
@@ -23,6 +25,36 @@ MEANPK_FITRANGE_SNR = [1, 10]
 DEFAULT_MINWAVE_SKYMASK = 3600.0
 DEFAULT_MAXWAVE_SKYMASK = 9824.0
 DEFAULT_DWAVE_SKYMASK = 0.8
+
+# SNR cut of eBOSS DR14 ('snr cut scheme' eboss), one value per redshift
+EBOSS_SNR_CUT = np.array(
+    [
+        4.1,
+        3.9,
+        3.6,
+        3.2,
+        2.9,
+        2.6,
+        2.2,
+        2.0,
+        2.0,
+        2.0,
+        2.0,
+        2.0,
+        2.0,
+        2.0,
+        2.0,
+        2.0,
+        2.0,
+        2.0,
+        2.0,
+        2.0,
+        2.0,
+    ]
+)
+EBOSS_SNR_CUT_REDSHIFTS = np.arange(2.2, 6.4, 0.2)
+
+_available_snr_cut_schemes = ["eboss", "fixed"]
 
 
 def fitfunc_variance_pk1d(snr, amp, zero_point):
@@ -44,6 +76,89 @@ def fitfunc_variance_pk1d(snr, amp, zero_point):
     float: The variance of the signal.
     """
     return (amp / (snr - 1) ** 2) + zero_point
+
+
+def fit_variance_snr(snr_bins, standard_dev):
+    """Fit fitfunc_variance_pk1d to the variance measured in SNR bins.
+
+    The model amp / (snr - 1)**2 + zero_point is linear in its two
+    non-negative coefficients: NNLS gives the exact least-squares solution.
+
+    Arguments
+    ---------
+    snr_bins (array-like):
+    Centers of the SNR bins.
+
+    standard_dev (array-like):
+    Standard deviation of the values in each SNR bin.
+
+    Return
+    ------
+    coef (array-like):
+    Fitted coefficients (amp, zero_point).
+    """
+    design = np.column_stack([1 / (snr_bins - 1) ** 2, np.ones(len(snr_bins))])
+    coef, _ = nnls(design, standard_dev**2)
+    return coef
+
+
+def inverse_variance_snr(snr, amp, zero_point):
+    """Inverse of the variance fitted as a function of SNR (fitfunc_variance_pk1d).
+
+    A zero fitted variance (no dispersion in the bin, e.g. one mode per SNR bin)
+    gives a weight of one, i.e. equal weights in the bin.
+
+    Arguments
+    ---------
+    snr (array-like):
+    Signal-to-noise ratio of the chunks.
+
+    amp, zero_point (float or array-like):
+    Fitted coefficients.
+
+    Return
+    ------
+    weights (array-like):
+    Inverse variance, one where the fitted variance is zero.
+    """
+    variance = np.asarray(fitfunc_variance_pk1d(snr, amp, zero_point), dtype=float)
+    return np.divide(1.0, variance, out=np.ones_like(variance), where=variance != 0)
+
+
+def mean_p1d_table_regular_slice(izbin, nbins_k):
+    """Return the arguments of a slice of mean P1D table for a given redshift.
+
+    Arguments
+    ---------
+    izbin (int):
+    Current redshift bin being considered.
+
+    nbins_k (int):
+    Number of k bins.
+
+    Return
+    ------
+    Arguments of a slice of mean P1D table.
+    """
+    return izbin * nbins_k, (izbin + 1) * nbins_k
+
+
+def cov_table_regular_slice(izbin, nbins_k):
+    """Return the arguments of a slice of covariance table for a given redshift.
+
+    Arguments
+    ---------
+    izbin (int):
+    Current redshift bin being considered.
+
+    nbins_k (int):
+    Number of k bins.
+
+    Return
+    ------
+    Arguments of a slice of covariance table.
+    """
+    return izbin * nbins_k * nbins_k, (izbin + 1) * nbins_k * nbins_k
 
 
 def skyline_mask_matrices_desi(
@@ -107,11 +222,11 @@ def skyline_mask_matrices_desi(
         try:
             inv_matrix = np.linalg.inv(mask_matrix)
         except np.linalg.LinAlgError:
-            userprint(
+            logging.getLogger("log").warning(
                 """Warning: cannot invert sky mask matrix """
                 f"""for z bin {z_parts[iz]} - {z_parts[iz+1]}"""
             )
-            userprint("No correction will be applied for this bin")
+            logging.getLogger("log").warning("No correction will be applied for this bin")
             inv_matrix = np.eye(npts)
         meanz = (z_parts[iz] + z_parts[iz + 1]) / 2
         out.append([meanz, inv_matrix])

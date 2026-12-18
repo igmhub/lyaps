@@ -1,10 +1,11 @@
+import logging
+
 import matplotlib.pyplot as plt
 import numpy as np
 from scipy.fft import rfft, rfftfreq
 
 from lyaps.constants import SPEED_LIGHT
 from lyaps.deltas import Delta, _available_binnings
-from lyaps.utils import userprint
 
 _available_noise_estimators = [
     "pipeline",
@@ -447,7 +448,7 @@ def rebin_diff_noise_function(
         random_generator = np.random.default_rng()
     rebin = 3
     if exposures_diff.size < rebin:
-        userprint("Warning: exposures_diff.size too small for rebin")
+        logging.getLogger("log").warning("Warning: exposures_diff.size too small for rebin")
         return exposures_diff
     rebin_delta_lambda_or_log_lambda = rebin * pixel_step
 
@@ -459,7 +460,9 @@ def rebin_diff_noise_function(
     rebin_counts = np.bincount(bins.astype(int))
     w = rebin_counts > 0
     if len(rebin_counts) == 0:
-        userprint("Error: exposures_diff size = 0 ", exposures_diff)
+        logging.getLogger("log").error(
+            "Error: exposures_diff size = 0 %s", exposures_diff
+        )
     rebin_exposure_diff = rebin_exposure_diff[w] / np.sqrt(rebin_counts[w])
 
     rebin_exposure_diff_out = np.zeros(exposures_diff.size)

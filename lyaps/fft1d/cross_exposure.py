@@ -43,7 +43,7 @@ def cross_exposure_chunks(fourier_chunks, window=False):
     ------
     List of (chunk_table, chunk_header), one per (LOS_ID, CHUNK_ID) group, in
     (LOS_ID, CHUNK_ID) order as picca. chunk_table has the columns of
-    averaging.fourier_delta_to_pk1d_table.
+    io.fourier_delta_to_pk1d_table.
     """
     groups = {}
     for chunk in fourier_chunks:

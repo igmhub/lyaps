@@ -8,7 +8,11 @@ chunk: POWER_SPECTRUM_WEIGHT (|FFT(w)|^2) and RESOLUTION_CORRECTION_RAW (R^2).
 
 import numpy as np
 
-from lyaps.fft1d.utils import MEANPK_FITRANGE_SNR
+from lyaps.fft1d.utils import (
+    MEANPK_FITRANGE_SNR,
+    inverse_variance_snr,
+    mean_p1d_table_regular_slice,
+)
 
 # Columns of a fourier-delta file used by the window matrix (written with the
 # power normalisation mask).
@@ -90,12 +94,6 @@ def compute_window_redshift(
 
     wavenumber: array (N // 2 + 1), k_n of the columns
     """
-    # Imported here: averaging imports this module.
-    from lyaps.fft1d.averaging import (
-        inverse_variance_snr,
-        mean_p1d_table_regular_slice,
-    )
-
     nbins_k = len(kbin_edges) - 1
     forest_z = np.asarray(p1d_table["forest_z"])
     rows = np.flatnonzero(
@@ -204,9 +202,3 @@ def compute_window_redshift(
         # k bins where the mean is not computed (no SNR fit)
         folded[snrfit_table[index_slice[0] : index_slice[1], 0] == 0] = np.nan
     return folded, wavenumber
-
-
-def write_window(fits_file, window_arrays):
-    """Write (window, wavenumber) of compute_window in the HDUs WINDOW and WINDOW_K."""
-    fits_file.write(window_arrays[0], extname="WINDOW")
-    fits_file.write(window_arrays[1], extname="WINDOW_K")
