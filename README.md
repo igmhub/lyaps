@@ -57,10 +57,10 @@ One end-to-end test on two small DESI DR1 delta files (`test/data`).
 
 ## Release
 
-```bash
-uvx bump-my-version bump patch   # or minor / major: commits + tags v<version>
-git push --follow-tags
-```
+Every push to `main` bumps the patch version (workflow `bumpversion.yml`). Put
+`[bump minor]` or `[bump major]` in the commit message (for a pull request, the
+merge commit message) to bump that part, tag `v<version>` and create the GitHub
+release; `[no bump]` skips the bump.
 
 ## Citation
 
