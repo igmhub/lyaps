@@ -403,3 +403,184 @@ class Pk1D:
             comment=comments,
             units=units,
         )
+
+
+def compute_cov_not_vectorized(
+    p1d_table,
+    mean_p1d_table,
+    n_chunks,
+    k_index,
+    nbins_k,
+    weight_method,
+    snrfit_table,
+    izbin,
+    select_z,
+    sub_forest_ids,
+):
+    """Compute the covariance of a set of 1D power spectra.
+    This is an old implementation which is summing up each individual mode every time.
+    This is very slow for large data samples.
+
+    Arguments
+    ---------
+    p1d_table (array-like):
+    Table of 1D power spectra, with columns 'Pk' and 'sub_forest_id'.
+
+    mean_p1d_table (array-like):
+    Table of mean 1D power spectra, with column 'meanPk'.
+
+    n_chunks (array-like):
+    Array of the number of chunks in each redshift bin.
+
+    k_index (array-like):
+    Array of indices for k-values, with -1 indicating values outside of the k bins.
+
+    nbins_k (int):
+    Number of k bins.
+
+    weight_method: str,
+    Method to weight the data.
+
+    snrfit_table: numpy ndarray,
+    Table containing SNR fit infos
+
+    izbin (int):
+    Current redshift bin being considered.
+
+    select_z (array-like):
+    Boolean array for selecting data points based on redshift.
+
+    sub_forest_ids (array-like):
+    Array of chunk ids.
+
+    Return
+    ------
+    covariance_array (array-like):
+    Array of covariance coefficients.
+    """
+    n_array = np.zeros(nbins_k * nbins_k)
+    covariance_array = np.zeros(nbins_k * nbins_k)
+    if weight_method == "fit_snr":
+        weight_array = np.zeros(nbins_k * nbins_k)
+
+    if n_chunks[izbin] == 0:  # Fill rows with NaNs
+        covariance_array[:] = np.nan
+        return covariance_array
+
+    # First loop 1) id sub-forest bins
+    for sub_forest_id in sub_forest_ids:
+        select_id = select_z & (p1d_table["sub_forest_id"] == sub_forest_id)
+        selected_pk = p1d_table["Pk"][select_id]
+        selected_ikbin = k_index[select_id]
+
+        if weight_method == "fit_snr":
+            # Definition of weighted unbiased sample covariance taken from
+            # "George R. Price, Ann. Hum. Genet., Lond, pp485-490,
+            # Extension of covariance selection mathematics, 1972"
+            # adapted with weights w_i = np.sqrt(w_ipk * w_ipk2) for covariance
+            # to obtain the right definition of variance on the diagonal
+            selected_snr = p1d_table["forest_snr"][select_id]
+            index_slice = mean_p1d_table_regular_slice(izbin, nbins_k)
+            snrfit_z = snrfit_table[index_slice[0] : index_slice[1], :]
+            selected_variance_estimated = fitfunc_variance_pk1d(
+                selected_snr, snrfit_z[selected_ikbin, 2], snrfit_z[selected_ikbin, 3]
+            )
+            # First loop 2) selected pk
+            for ipk, _ in enumerate(selected_pk):
+                ikbin = selected_ikbin[ipk]
+                # First loop 3) selected pk
+                for ipk2 in range(ipk, len(selected_pk)):
+                    ikbin2 = selected_ikbin[ipk2]
+                    if (ikbin2 != -1) & (ikbin != -1):
+                        # index of the (ikbin,ikbin2) coefficient on the top of the matrix
+                        index = (nbins_k * ikbin) + ikbin2
+                        weight = 1 / selected_variance_estimated[ipk]
+                        weight2 = 1 / selected_variance_estimated[ipk2]
+                        covariance_array[index] = covariance_array[index] + selected_pk[
+                            ipk
+                        ] * selected_pk[ipk2] * np.sqrt(weight * weight2)
+                        n_array[index] = n_array[index] + 1
+                        weight_array[index] = weight_array[index] + np.sqrt(
+                            weight * weight2
+                        )
+        else:
+            # First loop 2) selected pk
+            for ipk, _ in enumerate(selected_pk):
+                ikbin = selected_ikbin[ipk]
+                # First loop 3) selected pk
+                for ipk2 in range(ipk, len(selected_pk)):
+                    ikbin2 = selected_ikbin[ipk2]
+                    if (ikbin2 != -1) & (ikbin != -1):
+                        # index of the (ikbin,ikbin2) coefficient on the top of the matrix
+                        index = (nbins_k * ikbin) + ikbin2
+                        covariance_array[index] = (
+                            covariance_array[index]
+                            + selected_pk[ipk] * selected_pk[ipk2]
+                        )
+                        n_array[index] = n_array[index] + 1
+    # Second loop 1) k bins
+    for ikbin in range(nbins_k):
+        mean_ikbin = mean_p1d_table["meanPk"][(nbins_k * izbin) + ikbin]
+
+        # Second loop 2) k bins
+        for ikbin2 in range(ikbin, nbins_k):
+            mean_ikbin2 = mean_p1d_table["meanPk"][(nbins_k * izbin) + ikbin2]
+
+            # index of the (ikbin,ikbin2) coefficient on the top of the matrix
+            index = (nbins_k * ikbin) + ikbin2
+            if weight_method == "fit_snr":
+                covariance_array[index] = (
+                    covariance_array[index] / weight_array[index]
+                ) - mean_ikbin * mean_ikbin2
+            else:
+                covariance_array[index] = (
+                    covariance_array[index] / n_array[index]
+                ) - mean_ikbin * mean_ikbin2
+
+            # Same normalization for fit_snr, equivalent to dividing to
+            # weight_array[index] if weights are normalized to give
+            # sum(weight_array[index]) = n_array[index]
+            covariance_array[index] = covariance_array[index] / n_array[index]
+
+            if ikbin2 != ikbin:
+                # index of the (ikbin,ikbin2) coefficient on the bottom of the matrix
+                index_2 = (nbins_k * ikbin2) + ikbin
+                covariance_array[index_2] = covariance_array[index]
+                n_array[index_2] = n_array[index]
+
+    # For fit_snr method, due to the SNR fitting scheme used for weighting,
+    # the diagonal of the weigthed sample covariance matrix is not equal
+    # to the error in mean P1D. This is tested on Ohio mocks.
+    # We choose to renormalize the whole covariance matrix.
+    if weight_method == "fit_snr":
+        # Third loop 1) k bins
+        for ikbin in range(nbins_k):
+            std_ikbin = mean_p1d_table["errorPk"][(nbins_k * izbin) + ikbin]
+            # Third loop 2) k bins
+            for ikbin2 in range(ikbin, nbins_k):
+                std_ikbin2 = mean_p1d_table["errorPk"][(nbins_k * izbin) + ikbin2]
+
+                # index of the (ikbin,ikbin2) coefficient on the top of the matrix
+                index = (nbins_k * ikbin) + ikbin2
+                covariance_array[index] = (
+                    covariance_array[index]
+                    * (std_ikbin * std_ikbin2)
+                    / np.sqrt(
+                        covariance_array[(nbins_k * ikbin) + ikbin]
+                        * covariance_array[(nbins_k * ikbin2) + ikbin2]
+                    )
+                )
+
+                if ikbin2 != ikbin:
+                    # index of the (ikbin,ikbin2) coefficient on the bottom of the matrix
+                    index_2 = (nbins_k * ikbin2) + ikbin
+                    covariance_array[index_2] = (
+                        covariance_array[index_2]
+                        * (std_ikbin * std_ikbin2)
+                        / np.sqrt(
+                            covariance_array[(nbins_k * ikbin) + ikbin]
+                            * covariance_array[(nbins_k * ikbin2) + ikbin2]
+                        )
+                    )
+
+    return covariance_array
